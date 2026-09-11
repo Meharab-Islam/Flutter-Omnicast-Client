@@ -768,6 +768,17 @@
       "source_location": null
     },
     {
+      "id": "lib_src_state_room_state_hostuserid",
+      "label": "hostUserId",
+      "_origin": "ast",
+      "community": 0,
+      "community_name": "room_state.dart",
+      "file_type": "code",
+      "norm_label": "hostuserid",
+      "source_file": "lib/src/state/room_state.dart",
+      "source_location": null
+    },
+    {
       "id": "lib_src_state_room_state_isaudioonly",
       "label": "isAudioOnly",
       "_origin": "ast",
@@ -1138,6 +1149,17 @@
       "community_name": "room_state.dart",
       "file_type": "code",
       "norm_label": "_roomtype",
+      "source_file": "lib/src/state/room_state.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_state_room_state_sethostid",
+      "label": "setHostId",
+      "_origin": "ast",
+      "community": 0,
+      "community_name": "room_state.dart",
+      "file_type": "code",
+      "norm_label": "sethostid",
       "source_file": "lib/src/state/room_state.dart",
       "source_location": null
     },
@@ -4508,17 +4530,6 @@
       "source_location": null
     },
     {
-      "id": "lib_src_models_room_models_omnicastparticipant",
-      "label": "OmniCastParticipant",
-      "_origin": "ast",
-      "community": 15,
-      "community_name": "room_models.dart",
-      "file_type": "code",
-      "norm_label": "omnicastparticipant",
-      "source_file": "lib/src/models/room_models.dart",
-      "source_location": null
-    },
-    {
       "id": "lib_src_models_room_models_operator",
       "label": "operator",
       "_origin": "ast",
@@ -4537,17 +4548,6 @@
       "community_name": "room_models.dart",
       "file_type": "code",
       "norm_label": "opponentscore",
-      "source_file": "lib/src/models/room_models.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_models_room_models_participant",
-      "label": "Participant",
-      "_origin": "ast",
-      "community": 15,
-      "community_name": "room_models.dart",
-      "file_type": "code",
-      "norm_label": "participant",
       "source_file": "lib/src/models/room_models.dart",
       "source_location": null
     },
@@ -5000,6 +5000,193 @@
       "file_type": "code",
       "norm_label": "alignment",
       "source_file": null,
+      "source_location": null
+    },
+    {
+      "id": "auth_omnicast_token_generator_dart",
+      "label": "../auth/omnicast_token_generator.dart",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "../auth/omnicast_token_generator.dart",
+      "source_file": null,
+      "source_location": null
+    },
+    {
+      "id": "duration",
+      "label": "Duration",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "duration",
+      "source_file": null,
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config",
+      "label": "omnicast_config.dart",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "omnicast_config.dart",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_apikey",
+      "label": "apiKey",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "apikey",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_apisecret",
+      "label": "apiSecret",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "apisecret",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_apiurl",
+      "label": "apiUrl",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "apiurl",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_deriveapiurl",
+      "label": "deriveApiUrl",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "deriveapiurl",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_derivewebsocketurl",
+      "label": "deriveWebSocketUrl",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "derivewebsocketurl",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_enablelogging",
+      "label": "enableLogging",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "enablelogging",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_fromserver",
+      "label": "fromServer",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "fromserver",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_generatetoken",
+      "label": "generateToken",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "generatetoken",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_heartbeatinterval",
+      "label": "heartbeatInterval",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "heartbeatinterval",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_hosturl",
+      "label": "hostUrl",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "hosturl",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_iceservers",
+      "label": "iceServers",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "iceservers",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_jwtsecret",
+      "label": "jwtSecret",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "jwtsecret",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_maxreconnectattempts",
+      "label": "maxReconnectAttempts",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "maxreconnectattempts",
+      "source_file": "lib/src/core/omnicast_config.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_core_omnicast_config_reconnectdelay",
+      "label": "reconnectDelay",
+      "_origin": "ast",
+      "community": 17,
+      "community_name": "gift_overlay_manager.dart",
+      "file_type": "code",
+      "norm_label": "reconnectdelay",
+      "source_file": "lib/src/core/omnicast_config.dart",
       "source_location": null
     },
     {
@@ -6686,6 +6873,17 @@
       "source_location": null
     },
     {
+      "id": "rtcvideoviewobjectfit",
+      "label": "RTCVideoViewObjectFit",
+      "_origin": "ast",
+      "community": 20,
+      "community_name": "omnicast_pk_battle_view.dart",
+      "file_type": "code",
+      "norm_label": "rtcvideoviewobjectfit",
+      "source_file": null,
+      "source_location": null
+    },
+    {
       "id": "lib_src_widgets_omnicast_video_view",
       "label": "omnicast_video_view.dart",
       "_origin": "ast",
@@ -6851,6 +7049,28 @@
       "source_location": null
     },
     {
+      "id": "lib_src_widgets_omnicast_video_view_omnicastvideoview",
+      "label": "OmniCastVideoView",
+      "_origin": "ast",
+      "community": 21,
+      "community_name": "omnicast_video_view.dart",
+      "file_type": "code",
+      "norm_label": "omnicastvideoview",
+      "source_file": "lib/src/widgets/omnicast_video_view.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_video_view_omnicastvideoviewstate",
+      "label": "_OmniCastVideoViewState",
+      "_origin": "ast",
+      "community": 21,
+      "community_name": "omnicast_video_view.dart",
+      "file_type": "code",
+      "norm_label": "_omnicastvideoviewstate",
+      "source_file": "lib/src/widgets/omnicast_video_view.dart",
+      "source_location": null
+    },
+    {
       "id": "lib_src_widgets_omnicast_video_view_onstreammanagerchanged",
       "label": "_onStreamManagerChanged",
       "_origin": "ast",
@@ -6892,17 +7112,6 @@
       "file_type": "code",
       "norm_label": "userid",
       "source_file": "lib/src/widgets/omnicast_video_view.dart",
-      "source_location": null
-    },
-    {
-      "id": "rtcvideoviewobjectfit",
-      "label": "RTCVideoViewObjectFit",
-      "_origin": "ast",
-      "community": 21,
-      "community_name": "omnicast_video_view.dart",
-      "file_type": "code",
-      "norm_label": "rtcvideoviewobjectfit",
-      "source_file": null,
       "source_location": null
     },
     {
@@ -10296,17 +10505,6 @@
       "source_location": null
     },
     {
-      "id": "roomstate_get",
-      "label": "RoomState get",
-      "_origin": "ast",
-      "community": 3,
-      "community_name": "_",
-      "file_type": "code",
-      "norm_label": "roomstate get",
-      "source_file": null,
-      "source_location": null
-    },
-    {
       "id": "seatmanager_get",
       "label": "SeatManager get",
       "_origin": "ast",
@@ -10878,47 +11076,69 @@
       "source_location": null
     },
     {
-      "id": "example_lib_screens_lobby_screen_lobbyscreen",
-      "label": "LobbyScreen",
+      "id": "lib_src_widgets_omnicast_flying_hearts_overlay_omnicastflyingheartsoverlay",
+      "label": "OmniCastFlyingHeartsOverlay",
       "_origin": "ast",
       "community": 35,
       "community_name": "State",
       "file_type": "code",
-      "norm_label": "lobbyscreen",
-      "source_file": "example/lib/screens/lobby_screen.dart",
+      "norm_label": "omnicastflyingheartsoverlay",
+      "source_file": "lib/src/widgets/omnicast_flying_hearts_overlay.dart",
       "source_location": null
     },
     {
-      "id": "example_lib_screens_lobby_screen_lobbyscreenstate",
-      "label": "_LobbyScreenState",
+      "id": "lib_src_widgets_omnicast_flying_hearts_overlay_omnicastflyingheartsoverlaystate",
+      "label": "_OmniCastFlyingHeartsOverlayState",
       "_origin": "ast",
       "community": 35,
       "community_name": "State",
       "file_type": "code",
-      "norm_label": "_lobbyscreenstate",
-      "source_file": "example/lib/screens/lobby_screen.dart",
+      "norm_label": "_omnicastflyingheartsoverlaystate",
+      "source_file": "lib/src/widgets/omnicast_flying_hearts_overlay.dart",
       "source_location": null
     },
     {
-      "id": "lib_src_widgets_omnicast_video_view_omnicastvideoview",
-      "label": "OmniCastVideoView",
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_omnicastgiftingbottomsheet",
+      "label": "OmniCastGiftingBottomSheet",
       "_origin": "ast",
       "community": 35,
       "community_name": "State",
       "file_type": "code",
-      "norm_label": "omnicastvideoview",
-      "source_file": "lib/src/widgets/omnicast_video_view.dart",
+      "norm_label": "omnicastgiftingbottomsheet",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
       "source_location": null
     },
     {
-      "id": "lib_src_widgets_omnicast_video_view_omnicastvideoviewstate",
-      "label": "_OmniCastVideoViewState",
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_omnicastgiftingbottomsheetstate",
+      "label": "_OmniCastGiftingBottomSheetState",
       "_origin": "ast",
       "community": 35,
       "community_name": "State",
       "file_type": "code",
-      "norm_label": "_omnicastvideoviewstate",
-      "source_file": "lib/src/widgets/omnicast_video_view.dart",
+      "norm_label": "_omnicastgiftingbottomsheetstate",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_live_chat_omnicastlivechat",
+      "label": "OmniCastLiveChat",
+      "_origin": "ast",
+      "community": 35,
+      "community_name": "State",
+      "file_type": "code",
+      "norm_label": "omnicastlivechat",
+      "source_file": "lib/src/widgets/omnicast_live_chat.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_live_chat_omnicastlivechatstate",
+      "label": "_OmniCastLiveChatState",
+      "_origin": "ast",
+      "community": 35,
+      "community_name": "State",
+      "file_type": "code",
+      "norm_label": "_omnicastlivechatstate",
+      "source_file": "lib/src/widgets/omnicast_live_chat.dart",
       "source_location": null
     },
     {
@@ -10940,6 +11160,17 @@
       "community_name": "State",
       "file_type": "code",
       "norm_label": "statefulwidget",
+      "source_file": null,
+      "source_location": null
+    },
+    {
+      "id": "tickerproviderstatemixin",
+      "label": "TickerProviderStateMixin",
+      "_origin": "ast",
+      "community": 35,
+      "community_name": "State",
+      "file_type": "code",
+      "norm_label": "tickerproviderstatemixin",
       "source_file": null,
       "source_location": null
     },
@@ -15079,6 +15310,17 @@
       "source_location": null
     },
     {
+      "id": "lib_src_room_room_manager_hostuserid",
+      "label": "hostUserId",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "room_manager.dart",
+      "file_type": "code",
+      "norm_label": "hostuserid",
+      "source_file": "lib/src/room/room_manager.dart",
+      "source_location": null
+    },
+    {
       "id": "lib_src_room_room_manager_joinroom",
       "label": "joinRoom",
       "_origin": "ast",
@@ -15483,6 +15725,17 @@
       "file_type": "code",
       "norm_label": "_webrtcmanager",
       "source_file": "lib/src/room/room_manager.dart",
+      "source_location": null
+    },
+    {
+      "id": "roomstate_get",
+      "label": "RoomState get",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "room_manager.dart",
+      "file_type": "code",
+      "norm_label": "roomstate get",
+      "source_file": null,
       "source_location": null
     },
     {
@@ -16630,6 +16883,193 @@
       "source_location": null
     },
     {
+      "id": "class",
+      "label": "class",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "class",
+      "source_file": null,
+      "source_location": null
+    },
+    {
+      "id": "function",
+      "label": "Function?",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "function?",
+      "source_file": null,
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet",
+      "label": "omnicast_gifting_bottom_sheet.dart",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "omnicast_gifting_bottom_sheet.dart",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_build",
+      "label": "build",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "build",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_client",
+      "label": "client",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "client",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_coinprice",
+      "label": "coinPrice",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "coinprice",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_createstate",
+      "label": "createState",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "createstate",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_emoji",
+      "label": "emoji",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "emoji",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_gifts",
+      "label": "gifts",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "gifts",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_id",
+      "label": "id",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "id",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_name",
+      "label": "name",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "name",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_ongiftsent",
+      "label": "onGiftSent",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "ongiftsent",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_onsendgift",
+      "label": "onSendGift",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "onsendgift",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_selectedgiftindex",
+      "label": "_selectedGiftIndex",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "_selectedgiftindex",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_selectedtarget",
+      "label": "_selectedTarget",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "_selectedtarget",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_show",
+      "label": "show",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "show",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_virtualgiftitem",
+      "label": "VirtualGiftItem",
+      "_origin": "ast",
+      "community": 54,
+      "community_name": "omnicast_gifting_bottom_sheet.dart",
+      "file_type": "code",
+      "norm_label": "virtualgiftitem",
+      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
+      "source_location": null
+    },
+    {
       "id": "interaction_models_dart",
       "label": "interaction_models.dart",
       "_origin": "ast",
@@ -16956,6 +17396,28 @@
       "community_name": "lobby_screen.dart",
       "file_type": "code",
       "norm_label": "_lobbyclient",
+      "source_file": "example/lib/screens/lobby_screen.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_screens_lobby_screen_lobbyscreen",
+      "label": "LobbyScreen",
+      "_origin": "ast",
+      "community": 57,
+      "community_name": "lobby_screen.dart",
+      "file_type": "code",
+      "norm_label": "lobbyscreen",
+      "source_file": "example/lib/screens/lobby_screen.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_screens_lobby_screen_lobbyscreenstate",
+      "label": "_LobbyScreenState",
+      "_origin": "ast",
+      "community": 57,
+      "community_name": "lobby_screen.dart",
+      "file_type": "code",
+      "norm_label": "_lobbyscreenstate",
       "source_file": "example/lib/screens/lobby_screen.dart",
       "source_location": null
     },
@@ -18247,6 +18709,127 @@
       "source_location": null
     },
     {
+      "id": "example_lib_widgets_live_chat_view",
+      "label": "live_chat_view.dart",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "live_chat_view.dart",
+      "source_file": "example/lib/widgets/live_chat_view.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_live_chat_view_build",
+      "label": "build",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "build",
+      "source_file": "example/lib/widgets/live_chat_view.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_live_chat_view_createstate",
+      "label": "createState",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "createstate",
+      "source_file": "example/lib/widgets/live_chat_view.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_live_chat_view_didupdatewidget",
+      "label": "didUpdateWidget",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "didupdatewidget",
+      "source_file": "example/lib/widgets/live_chat_view.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_live_chat_view_dispose",
+      "label": "dispose",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "dispose",
+      "source_file": "example/lib/widgets/live_chat_view.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_live_chat_view_livechatview",
+      "label": "LiveChatView",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "livechatview",
+      "source_file": "example/lib/widgets/live_chat_view.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_live_chat_view_livechatviewstate",
+      "label": "_LiveChatViewState",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "_livechatviewstate",
+      "source_file": "example/lib/widgets/live_chat_view.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_live_chat_view_messages",
+      "label": "messages",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "messages",
+      "source_file": "example/lib/widgets/live_chat_view.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_live_chat_view_scrollcontroller",
+      "label": "_scrollController",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "_scrollcontroller",
+      "source_file": "example/lib/widgets/live_chat_view.dart",
+      "source_location": null
+    },
+    {
+      "id": "list",
+      "label": "List",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "list",
+      "source_file": null,
+      "source_location": null
+    },
+    {
+      "id": "scrollcontroller",
+      "label": "ScrollController",
+      "_origin": "ast",
+      "community": 62,
+      "community_name": "List",
+      "file_type": "code",
+      "norm_label": "scrollcontroller",
+      "source_file": null,
+      "source_location": null
+    },
+    {
       "id": "example_web_manifest",
       "label": "manifest.json",
       "_origin": "ast",
@@ -18984,292 +19567,6 @@
       "source_location": null
     },
     {
-      "id": "auth_omnicast_token_generator_dart",
-      "label": "../auth/omnicast_token_generator.dart",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "../auth/omnicast_token_generator.dart",
-      "source_file": null,
-      "source_location": null
-    },
-    {
-      "id": "duration",
-      "label": "Duration",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "duration",
-      "source_file": null,
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_live_chat_view",
-      "label": "live_chat_view.dart",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "live_chat_view.dart",
-      "source_file": "example/lib/widgets/live_chat_view.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_live_chat_view_build",
-      "label": "build",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "build",
-      "source_file": "example/lib/widgets/live_chat_view.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_live_chat_view_createstate",
-      "label": "createState",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "createstate",
-      "source_file": "example/lib/widgets/live_chat_view.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_live_chat_view_didupdatewidget",
-      "label": "didUpdateWidget",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "didupdatewidget",
-      "source_file": "example/lib/widgets/live_chat_view.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_live_chat_view_dispose",
-      "label": "dispose",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "dispose",
-      "source_file": "example/lib/widgets/live_chat_view.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_live_chat_view_livechatview",
-      "label": "LiveChatView",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "livechatview",
-      "source_file": "example/lib/widgets/live_chat_view.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_live_chat_view_livechatviewstate",
-      "label": "_LiveChatViewState",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "_livechatviewstate",
-      "source_file": "example/lib/widgets/live_chat_view.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_live_chat_view_messages",
-      "label": "messages",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "messages",
-      "source_file": "example/lib/widgets/live_chat_view.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_live_chat_view_scrollcontroller",
-      "label": "_scrollController",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "_scrollcontroller",
-      "source_file": "example/lib/widgets/live_chat_view.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config",
-      "label": "omnicast_config.dart",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "omnicast_config.dart",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_apikey",
-      "label": "apiKey",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "apikey",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_apisecret",
-      "label": "apiSecret",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "apisecret",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_apiurl",
-      "label": "apiUrl",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "apiurl",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_deriveapiurl",
-      "label": "deriveApiUrl",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "deriveapiurl",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_derivewebsocketurl",
-      "label": "deriveWebSocketUrl",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "derivewebsocketurl",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_enablelogging",
-      "label": "enableLogging",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "enablelogging",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_fromserver",
-      "label": "fromServer",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "fromserver",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_generatetoken",
-      "label": "generateToken",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "generatetoken",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_heartbeatinterval",
-      "label": "heartbeatInterval",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "heartbeatinterval",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_hosturl",
-      "label": "hostUrl",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "hosturl",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_iceservers",
-      "label": "iceServers",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "iceservers",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_jwtsecret",
-      "label": "jwtSecret",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "jwtsecret",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_maxreconnectattempts",
-      "label": "maxReconnectAttempts",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "maxreconnectattempts",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_core_omnicast_config_reconnectdelay",
-      "label": "reconnectDelay",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "reconnectdelay",
-      "source_file": "lib/src/core/omnicast_config.dart",
-      "source_location": null
-    },
-    {
       "id": "lib_src_widgets_omnicast_live_chat",
       "label": "omnicast_live_chat.dart",
       "_origin": "ast",
@@ -19424,28 +19721,6 @@
       "source_location": null
     },
     {
-      "id": "lib_src_widgets_omnicast_live_chat_omnicastlivechat",
-      "label": "OmniCastLiveChat",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "omnicastlivechat",
-      "source_file": "lib/src/widgets/omnicast_live_chat.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_live_chat_omnicastlivechatstate",
-      "label": "_OmniCastLiveChatState",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "_omnicastlivechatstate",
-      "source_file": "lib/src/widgets/omnicast_live_chat.dart",
-      "source_location": null
-    },
-    {
       "id": "lib_src_widgets_omnicast_live_chat_padding",
       "label": "padding",
       "_origin": "ast",
@@ -19498,28 +19773,6 @@
       "file_type": "code",
       "norm_label": "width",
       "source_file": "lib/src/widgets/omnicast_live_chat.dart",
-      "source_location": null
-    },
-    {
-      "id": "list",
-      "label": "List",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "list",
-      "source_file": null,
-      "source_location": null
-    },
-    {
-      "id": "scrollcontroller",
-      "label": "ScrollController",
-      "_origin": "ast",
-      "community": 68,
-      "community_name": "omnicast_live_chat.dart",
-      "file_type": "code",
-      "norm_label": "scrollcontroller",
-      "source_file": null,
       "source_location": null
     },
     {
@@ -19997,6 +20250,28 @@
       "norm_label": "omnicast_example",
       "source_file": "example/README.md",
       "source_location": "L1"
+    },
+    {
+      "id": "lib_src_models_room_models_omnicastparticipant",
+      "label": "OmniCastParticipant",
+      "_origin": "ast",
+      "community": 71,
+      "community_name": "Participant",
+      "file_type": "code",
+      "norm_label": "omnicastparticipant",
+      "source_file": "lib/src/models/room_models.dart",
+      "source_location": null
+    },
+    {
+      "id": "lib_src_models_room_models_participant",
+      "label": "Participant",
+      "_origin": "ast",
+      "community": 71,
+      "community_name": "Participant",
+      "file_type": "code",
+      "norm_label": "participant",
+      "source_file": "lib/src/models/room_models.dart",
+      "source_location": null
     },
     {
       "id": "example_ios_runner_assets_xcassets_launchimage_imageset_readme",
@@ -21226,149 +21501,17 @@
       "label": "../config/app_constants.dart",
       "_origin": "ast",
       "community": 83,
-      "community_name": "gift_modal.dart",
+      "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "../config/app_constants.dart",
       "source_file": null,
       "source_location": null
     },
     {
-      "id": "example_lib_config_app_constants_demogift",
-      "label": "DemoGift",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "demogift",
-      "source_file": "example/lib/config/app_constants.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal",
-      "label": "gift_modal.dart",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "gift_modal.dart",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal_build",
-      "label": "build",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "build",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal_createstate",
-      "label": "createState",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "createstate",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal_giftmodal",
-      "label": "GiftModal",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "giftmodal",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal_giftmodalstate",
-      "label": "_GiftModalState",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "_giftmodalstate",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal_hostid",
-      "label": "hostId",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "hostid",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal_initstate",
-      "label": "initState",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "initstate",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal_ispkactive",
-      "label": "isPKActive",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "ispkactive",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal_opponentid",
-      "label": "opponentId",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "opponentid",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal_selectedgift",
-      "label": "_selectedGift",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "_selectedgift",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
-      "id": "example_lib_widgets_gift_modal_targethostid",
-      "label": "_targetHostId",
-      "_origin": "ast",
-      "community": 83,
-      "community_name": "gift_modal.dart",
-      "file_type": "code",
-      "norm_label": "_targethostid",
-      "source_file": "example/lib/widgets/gift_modal.dart",
-      "source_location": null
-    },
-    {
       "id": "example_lib_config_app_constants",
       "label": "app_constants.dart",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "app_constants.dart",
@@ -21379,7 +21522,7 @@
       "id": "example_lib_config_app_constants_appconstants",
       "label": "AppConstants",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "appconstants",
@@ -21390,7 +21533,7 @@
       "id": "example_lib_config_app_constants_availablegifts",
       "label": "availableGifts",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "availablegifts",
@@ -21401,7 +21544,7 @@
       "id": "example_lib_config_app_constants_coins",
       "label": "coins",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "coins",
@@ -21412,7 +21555,7 @@
       "id": "example_lib_config_app_constants_defaultandroidemulator",
       "label": "defaultAndroidEmulator",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "defaultandroidemulator",
@@ -21423,7 +21566,7 @@
       "id": "example_lib_config_app_constants_defaultlanip",
       "label": "defaultLanIP",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "defaultlanip",
@@ -21434,7 +21577,7 @@
       "id": "example_lib_config_app_constants_defaultlocalhost",
       "label": "defaultLocalhost",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "defaultlocalhost",
@@ -21442,10 +21585,21 @@
       "source_location": null
     },
     {
+      "id": "example_lib_config_app_constants_demogift",
+      "label": "DemoGift",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "demogift",
+      "source_file": "example/lib/config/app_constants.dart",
+      "source_location": null
+    },
+    {
       "id": "example_lib_config_app_constants_icon",
       "label": "icon",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "icon",
@@ -21456,7 +21610,7 @@
       "id": "example_lib_config_app_constants_id",
       "label": "id",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "id",
@@ -21467,7 +21621,7 @@
       "id": "example_lib_config_app_constants_name",
       "label": "name",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "name",
@@ -21478,7 +21632,7 @@
       "id": "example_lib_config_app_constants_points",
       "label": "points",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "points",
@@ -21486,10 +21640,131 @@
       "source_location": null
     },
     {
+      "id": "example_lib_widgets_gift_modal",
+      "label": "gift_modal.dart",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "gift_modal.dart",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_gift_modal_build",
+      "label": "build",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "build",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_gift_modal_createstate",
+      "label": "createState",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "createstate",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_gift_modal_giftmodal",
+      "label": "GiftModal",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "giftmodal",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_gift_modal_giftmodalstate",
+      "label": "_GiftModalState",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "_giftmodalstate",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_gift_modal_hostid",
+      "label": "hostId",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "hostid",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_gift_modal_initstate",
+      "label": "initState",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "initstate",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_gift_modal_ispkactive",
+      "label": "isPKActive",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "ispkactive",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_gift_modal_opponentid",
+      "label": "opponentId",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "opponentid",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_gift_modal_selectedgift",
+      "label": "_selectedGift",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "_selectedgift",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
+      "id": "example_lib_widgets_gift_modal_targethostid",
+      "label": "_targetHostId",
+      "_origin": "ast",
+      "community": 83,
+      "community_name": "app_constants.dart",
+      "file_type": "code",
+      "norm_label": "_targethostid",
+      "source_file": "example/lib/widgets/gift_modal.dart",
+      "source_location": null
+    },
+    {
       "id": "static_const_list",
       "label": "static const List",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "static const list",
@@ -21500,7 +21775,7 @@
       "id": "static_const_string",
       "label": "static const String",
       "_origin": "ast",
-      "community": 84,
+      "community": 83,
       "community_name": "app_constants.dart",
       "file_type": "code",
       "norm_label": "static const string",
@@ -21696,17 +21971,6 @@
       "source_location": null
     },
     {
-      "id": "class",
-      "label": "class",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "class",
-      "source_file": null,
-      "source_location": null
-    },
-    {
       "id": "datachannel_data_channel_manager_dart",
       "label": "../datachannel/data_channel_manager.dart",
       "_origin": "ast",
@@ -21714,17 +21978,6 @@
       "community_name": "omnicast_flying_hearts_overlay.dart",
       "file_type": "code",
       "norm_label": "../datachannel/data_channel_manager.dart",
-      "source_file": null,
-      "source_location": null
-    },
-    {
-      "id": "function",
-      "label": "Function?",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "function?",
       "source_file": null,
       "source_location": null
     },
@@ -21861,28 +22114,6 @@
       "source_location": null
     },
     {
-      "id": "lib_src_widgets_omnicast_flying_hearts_overlay_omnicastflyingheartsoverlay",
-      "label": "OmniCastFlyingHeartsOverlay",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "omnicastflyingheartsoverlay",
-      "source_file": "lib/src/widgets/omnicast_flying_hearts_overlay.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_flying_hearts_overlay_omnicastflyingheartsoverlaystate",
-      "label": "_OmniCastFlyingHeartsOverlayState",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "_omnicastflyingheartsoverlaystate",
-      "source_file": "lib/src/widgets/omnicast_flying_hearts_overlay.dart",
-      "source_location": null
-    },
-    {
       "id": "lib_src_widgets_omnicast_flying_hearts_overlay_onreactionnotifierfired",
       "label": "_onReactionNotifierFired",
       "_origin": "ast",
@@ -21960,193 +22191,6 @@
       "source_location": null
     },
     {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet",
-      "label": "omnicast_gifting_bottom_sheet.dart",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "omnicast_gifting_bottom_sheet.dart",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_build",
-      "label": "build",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "build",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_client",
-      "label": "client",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "client",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_coinprice",
-      "label": "coinPrice",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "coinprice",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_createstate",
-      "label": "createState",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "createstate",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_emoji",
-      "label": "emoji",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "emoji",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_gifts",
-      "label": "gifts",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "gifts",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_id",
-      "label": "id",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "id",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_name",
-      "label": "name",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "name",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_omnicastgiftingbottomsheet",
-      "label": "OmniCastGiftingBottomSheet",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "omnicastgiftingbottomsheet",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_omnicastgiftingbottomsheetstate",
-      "label": "_OmniCastGiftingBottomSheetState",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "_omnicastgiftingbottomsheetstate",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_ongiftsent",
-      "label": "onGiftSent",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "ongiftsent",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_onsendgift",
-      "label": "onSendGift",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "onsendgift",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_selectedgiftindex",
-      "label": "_selectedGiftIndex",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "_selectedgiftindex",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_selectedtarget",
-      "label": "_selectedTarget",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "_selectedtarget",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_show",
-      "label": "show",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "show",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
-      "id": "lib_src_widgets_omnicast_gifting_bottom_sheet_virtualgiftitem",
-      "label": "VirtualGiftItem",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "virtualgiftitem",
-      "source_file": "lib/src/widgets/omnicast_gifting_bottom_sheet.dart",
-      "source_location": null
-    },
-    {
       "id": "random",
       "label": "Random",
       "_origin": "ast",
@@ -22165,17 +22209,6 @@
       "community_name": "omnicast_flying_hearts_overlay.dart",
       "file_type": "code",
       "norm_label": "stream",
-      "source_file": null,
-      "source_location": null
-    },
-    {
-      "id": "tickerproviderstatemixin",
-      "label": "TickerProviderStateMixin",
-      "_origin": "ast",
-      "community": 9,
-      "community_name": "omnicast_flying_hearts_overlay.dart",
-      "file_type": "code",
-      "norm_label": "tickerproviderstatemixin",
       "source_file": null,
       "source_location": null
     }
@@ -25532,6 +25565,18 @@
     {
       "source": "lib_src_room_room_manager",
       "target": "list",
+      "relation": "references",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "variable_type",
+      "source_file": "lib/src/room/room_manager.dart",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "lib_src_room_room_manager",
+      "target": "roomstate_get",
       "relation": "references",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -37555,6 +37600,17 @@
     },
     {
       "source": "lib_src_room_room_manager",
+      "target": "lib_src_room_room_manager_hostuserid",
+      "relation": "defines",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "lib/src/room/room_manager.dart",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "lib_src_room_room_manager",
       "target": "lib_src_room_room_manager_joinroom",
       "relation": "defines",
       "_origin": "ast",
@@ -39348,6 +39404,17 @@
     },
     {
       "source": "lib_src_state_room_state",
+      "target": "lib_src_state_room_state_hostuserid",
+      "relation": "defines",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "lib/src/state/room_state.dart",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "lib_src_state_room_state",
       "target": "lib_src_state_room_state_isaudioonly",
       "relation": "defines",
       "_origin": "ast",
@@ -39723,6 +39790,17 @@
     {
       "source": "lib_src_state_room_state",
       "target": "lib_src_state_room_state_roomtype",
+      "relation": "defines",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "lib/src/state/room_state.dart",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "lib_src_state_room_state",
+      "target": "lib_src_state_room_state_sethostid",
       "relation": "defines",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -49299,5 +49377,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "62126a1b39e0661140b6d6e2de2eeb1c53c7cd6c"
+  "built_at_commit": "79ffbfce7e2144b7c8e22fb6fa7e7be5a93719cc"
 }

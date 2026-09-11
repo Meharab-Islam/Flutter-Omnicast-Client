@@ -1,7 +1,7 @@
 name: omnicast_client
-description: "A new Flutter package project."
+description: "Omnicast WebRTC client SDK for Flutter. Provides a scalable WebRTC based live streaming and real-time communication platform."
 version: 0.0.1
-homepage:
+homepage: "https://omnilive.lolipoplive.top"
 
 environment:
   sdk: ^3.11.0

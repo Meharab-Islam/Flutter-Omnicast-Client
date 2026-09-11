@@ -12,15 +12,15 @@
     "semantic_hash": ""
   },
   "lib/src/core/omnicast_client.dart": {
-    "mtime": 1789044073.155148,
-    "seen": 1789044273.1288588,
-    "ast_hash": "14ae8e45f659709ddda482ef1b1aaa9f",
+    "mtime": 1789050167.2601385,
+    "seen": 1789061641.71522,
+    "ast_hash": "cbf66becf635073298db0d9f821dd3cc",
     "semantic_hash": ""
   },
   "lib/src/media/media_stream_manager.dart": {
-    "mtime": 1789044234.9988625,
-    "seen": 1789044273.128864,
-    "ast_hash": "bffdad0e4e773a163edca6eab536b843",
+    "mtime": 1789061472.539827,
+    "seen": 1789061641.715225,
+    "ast_hash": "19827423018137563c353c1bb6731165",
     "semantic_hash": ""
   },
   "lib/src/models/room_event_models.dart": {
@@ -42,15 +42,15 @@
     "semantic_hash": ""
   },
   "lib/src/state/room_state.dart": {
-    "mtime": 1788951280.1045377,
-    "seen": 1788951283.933125,
-    "ast_hash": "55f7aa24bcdd40ed7a2e0b5065be8b5b",
+    "mtime": 1789053750.5588086,
+    "seen": 1789061641.715232,
+    "ast_hash": "7316c90570b48adb78dffdb3ff51b56a",
     "semantic_hash": ""
   },
   "lib/src/webrtc/webrtc_manager.dart": {
-    "mtime": 1789044054.7246804,
-    "seen": 1789044273.128872,
-    "ast_hash": "9b91d35b860c0b855ac625b59dea8ba7",
+    "mtime": 1789059469.6826367,
+    "seen": 1789061641.715233,
+    "ast_hash": "6725baa614f3d58e32f69750342bff0f",
     "semantic_hash": ""
   },
   "lib/src/widgets/omnicast_video_view.dart": {
@@ -90,9 +90,9 @@
     "semantic_hash": ""
   },
   "lib/src/media/media_controller.dart": {
-    "mtime": 1789024017.5815477,
-    "seen": 1789026006.9561589,
-    "ast_hash": "22d6b40d857d1f6f6e0beff8d590ee52",
+    "mtime": 1789061481.6583285,
+    "seen": 1789061641.715224,
+    "ast_hash": "0b96322b5b6ae832adeac28b5bb228bc",
     "semantic_hash": ""
   },
   "lib/src/models/interaction_models.dart": {
@@ -126,27 +126,27 @@
     "semantic_hash": ""
   },
   "lib/src/room/room_manager.dart": {
-    "mtime": 1788967760.994846,
-    "seen": 1789023015.219956,
-    "ast_hash": "8ceb40b1c4c0108143f964d8853c0e3f",
+    "mtime": 1789053769.2286892,
+    "seen": 1789061641.71523,
+    "ast_hash": "9198c26cd8e665e5c6fdf35cabad1730",
     "semantic_hash": ""
   },
   "lib/src/seats/seat_manager.dart": {
-    "mtime": 1789042577.4269812,
-    "seen": 1789044273.1288698,
-    "ast_hash": "338154af1aecbf6efb38cc633461717a",
+    "mtime": 1789061491.8115315,
+    "seen": 1789061641.71523,
+    "ast_hash": "143c053857aa411b0aba0811bd1daa82",
     "semantic_hash": ""
   },
   "lib/src/media/video_parameters.dart": {
-    "mtime": 1788950609.9002373,
-    "seen": 1788951283.933119,
-    "ast_hash": "a32a8706aa7385be28a7aa22b08f75c9",
+    "mtime": 1789046069.5619984,
+    "seen": 1789061641.715225,
+    "ast_hash": "a5eb12d16d83174db3eca986fa09bb6c",
     "semantic_hash": ""
   },
   "test/video_parameters_test.dart": {
-    "mtime": 1788731537.6591918,
-    "seen": 1788731567.922483,
-    "ast_hash": "c5b8891dc34bad7037d5c2b791fe340c",
+    "mtime": 1789046198.5204563,
+    "seen": 1789061641.715256,
+    "ast_hash": "91e3f13eb432768a1a0ec1d429d831e5",
     "semantic_hash": ""
   },
   "lib/src/widgets/gift_overlay_manager.dart": {
@@ -324,9 +324,9 @@
     "semantic_hash": ""
   },
   "test/enterprise_optimization_test.dart": {
-    "mtime": 1788730460.0832665,
-    "seen": 1788730517.2138119,
-    "ast_hash": "6fe7991817e4a17bb30b87543de3b469",
+    "mtime": 1789046217.2675235,
+    "seen": 1789061641.7152472,
+    "ast_hash": "eb339601ce1edc5a4e779e49d608862e",
     "semantic_hash": ""
   },
   "test/media_and_lobby_events_test.dart": {
@@ -384,9 +384,9 @@
     "semantic_hash": ""
   },
   "lib/src/utils/omnicast_logger.dart": {
-    "mtime": 1788957479.228458,
-    "seen": 1789023015.219959,
-    "ast_hash": "87f3cd26c57e9e763ba801751988c949",
+    "mtime": 1789059454.9469213,
+    "seen": 1789061641.715232,
+    "ast_hash": "fab5106baa79b5a82e5e826ec22d2451",
     "semantic_hash": ""
   },
   "lib/src/widgets/omnicast_viewers_bottom_sheet.dart": {

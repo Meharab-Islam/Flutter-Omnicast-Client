@@ -1,16 +1,16 @@
 # Graph Report - omnicast_client  (2026-09-10)
 
 ## Corpus Check
-- 122 files · ~78,781 words
+- 122 files · ~79,257 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 1986 nodes · 2425 edges · 83 communities (75 shown, 8 thin omitted)
+- 1989 nodes · 2429 edges · 85 communities (76 shown, 9 thin omitted)
 - Extraction: 99% EXTRACTED · 1% INFERRED · 0% AMBIGUOUS · INFERRED: 18 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `62126a1b`
+- Built from commit: `79ffbfce`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -69,6 +69,7 @@
 - my_application.cc
 - media_control_bar.dart
 - bool get
+- omnicast_gifting_bottom_sheet.dart
 - room_event_models.dart
 - omnicast_stage_grid.dart
 - lobby_screen.dart
@@ -76,6 +77,7 @@
 - omnicast_room_list_view.dart
 - wWinMain
 - omnicast_viewers_bottom_sheet.dart
+- List
 - manifest.json
 - package:flutter/material.dart
 - omnicast_live_room.dart
@@ -84,13 +86,13 @@
 - omnicast_live_chat.dart
 - MainActivity.kt
 - omnicast_example
+- Participant
 - LaunchImage.imageset/README.md
 - omnicast_live_header.dart
 - bool?
 - String?
 - video_parameters.dart
 - pk_score_progress_bar.dart
-- gift_modal.dart
 - app_constants.dart
 - 🚀 OmniCast Flutter SDK — Plug-and-Play Quickstart Guide
 - RoomState
@@ -122,11 +124,11 @@
 ## Import Cycles
 - None detected.
 
-## Communities (83 total, 8 thin omitted)
+## Communities (85 total, 9 thin omitted)
 
 ### Community 0 - "room_state.dart"
 Cohesion: 0.02
-Nodes (80): _activePK, _activeRemoteUserIds, _activeSeats, addActiveRemoteUser, addChatMessage, addInvite, addParticipant, addSeatRequest (+72 more)
+Nodes (82): _activePK, _activeRemoteUserIds, _activeSeats, addActiveRemoteUser, addChatMessage, addInvite, addParticipant, addSeatRequest (+74 more)
 
 ### Community 1 - "signaling_client.dart"
 Cohesion: 0.03
@@ -138,15 +140,15 @@ Nodes (55): answer, balanceUpdate, candidate, chat, createRoom, event, fromJson,
 
 ### Community 3 - "_"
 Cohesion: 0.02
-Nodes (128): DataChannelManager get, ../interaction/interaction_manager.dart, InteractionManager get, _, acceptCoHostInvite, acceptCoHostRequest, activeViewersList, _api (+120 more)
+Nodes (127): DataChannelManager get, ../interaction/interaction_manager.dart, InteractionManager get, _, acceptCoHostInvite, acceptCoHostRequest, activeViewersList, _api (+119 more)
 
 ### Community 4 - "media_controller.dart"
 Cohesion: 0.03
 Nodes (60): audio_level_detector.dart, AudioLevelDetector get, global_media_config.dart, GlobalMediaConfig get, activeSpeakerNotifier, _adaptiveStreamingEnabled, audioDetector, _audioLevelDetector (+52 more)
 
 ### Community 5 - "room_manager.dart"
-Cohesion: 0.04
-Nodes (56): ../api/omnicast_api.dart, activeSeatsNotifier, activeViewersList, _api, _batchDebounceTimer, _bindSignalingEvents, _bindStateNotifiers, closeRoom (+48 more)
+Cohesion: 0.03
+Nodes (58): ../api/omnicast_api.dart, activeSeatsNotifier, activeViewersList, _api, _batchDebounceTimer, _bindSignalingEvents, _bindStateNotifiers, closeRoom (+50 more)
 
 ### Community 6 - "webrtc_manager.dart"
 Cohesion: 0.04
@@ -161,8 +163,8 @@ Cohesion: 0.04
 Nodes (50): _aliases, attachRemoteScreenStream, attachRemoteStream, _currentParameters, dispose, getOrCreateRemoteRenderer, getOrCreateRemoteScreenRenderer, getRemoteScreenRenderer (+42 more)
 
 ### Community 9 - "omnicast_flying_hearts_overlay.dart"
-Cohesion: 0.05
-Nodes (43): AnimationController, class, ../datachannel/data_channel_manager.dart, Function?, Key, build, controller, createState (+35 more)
+Cohesion: 0.09
+Nodes (22): AnimationController, ../datachannel/data_channel_manager.dart, Key, build, controller, createState, dispose, drift (+14 more)
 
 ### Community 10 - "pk_manager.dart"
 Cohesion: 0.06
@@ -186,15 +188,15 @@ Nodes (32): attachIncomingChannel, _bindDataChannel, broadcast, _chatController,
 
 ### Community 15 - "room_models.dart"
 Cohesion: 0.05
-Nodes (44): ActiveLiveRoom, avatarUrl, ClientConnectionState, copyWith, createdAt, displayName, enableAudio, enableDynacast (+36 more)
+Nodes (42): ActiveLiveRoom, avatarUrl, ClientConnectionState, copyWith, createdAt, displayName, enableAudio, enableDynacast (+34 more)
 
 ### Community 16 - "seat_models.dart"
 Cohesion: 0.08
 Nodes (23): DateTime, CoHostInvite, copyWith, createdAt, fromJson, hostId, inviteId, isCameraOff (+15 more)
 
 ### Community 17 - "gift_overlay_manager.dart"
-Cohesion: 0.08
-Nodes (25): Alignment, _ActiveGiftItem, _activeGifts, bannerAlignment, build, child, combo, createState (+17 more)
+Cohesion: 0.05
+Nodes (41): Alignment, ../auth/omnicast_token_generator.dart, Duration, apiKey, apiSecret, apiUrl, deriveApiUrl, deriveWebSocketUrl (+33 more)
 
 ### Community 18 - "interaction_models.dart"
 Cohesion: 0.08
@@ -205,12 +207,12 @@ Cohesion: 0.07
 Nodes (27): balanceStream, _balanceUpdatedController, _bindStateNotifiers, _bindStreams, _chatController, chatStream, dispose, _giftReceivedController (+19 more)
 
 ### Community 20 - "omnicast_pk_battle_view.dart"
-Cohesion: 0.11
-Nodes (18): Axis, build, _buildVideoPane, hostDisplayName, hostPlaceholder, hostUserId, mediaStreamManager, objectFit (+10 more)
+Cohesion: 0.10
+Nodes (19): Axis, build, _buildVideoPane, hostDisplayName, hostPlaceholder, hostUserId, mediaStreamManager, objectFit (+11 more)
 
 ### Community 21 - "omnicast_video_view.dart"
 Cohesion: 0.10
-Nodes (19): build, _checkAdaptiveStreaming, createState, didUpdateWidget, dispose, enableAdaptiveStreaming, _initializeLazyRenderer, initState (+11 more)
+Nodes (20): build, _checkAdaptiveStreaming, createState, didUpdateWidget, dispose, enableAdaptiveStreaming, _initializeLazyRenderer, initState (+12 more)
 
 ### Community 22 - "omnicast_media_control_bar.dart"
 Cohesion: 0.13
@@ -257,8 +259,8 @@ Cohesion: 0.11
 Nodes (18): 1. Architecture Overview, 2. Signaling JSON Protocol Contract, 3. SDK API Reference, 4. Data Models, 5. Flutter UI Integration Guide, 6. Under-The-Hood Lifecycle & Cleanup, A. Action Methods (`OmniCastClient` & `RoomManager`), A. Target User Handling (Viewer/Co-Host) (+10 more)
 
 ### Community 35 - "State"
-Cohesion: 0.32
-Nodes (8): LiveRoomScreen, _LiveRoomScreenState, LobbyScreen, _LobbyScreenState, OmniCastVideoView, _OmniCastVideoViewState, State, StatefulWidget
+Cohesion: 0.24
+Nodes (11): LiveRoomScreen, _LiveRoomScreenState, OmniCastFlyingHeartsOverlay, _OmniCastFlyingHeartsOverlayState, OmniCastGiftingBottomSheet, _OmniCastGiftingBottomSheetState, OmniCastLiveChat, _OmniCastLiveChatState (+3 more)
 
 ### Community 36 - "omnicast_native_viewport_tracker.dart"
 Cohesion: 0.14
@@ -328,6 +330,10 @@ Nodes (44): build, _buildCircleButton, _buildPillButton, _chatController, create
 Cohesion: 0.20
 Nodes (9): bool get, DemoSession, isHost, isViewer, role, roomId, serverUrl, userId (+1 more)
 
+### Community 54 - "omnicast_gifting_bottom_sheet.dart"
+Cohesion: 0.12
+Nodes (16): class, Function?, build, client, coinPrice, createState, emoji, gifts (+8 more)
+
 ### Community 55 - "room_event_models.dart"
 Cohesion: 0.33
 Nodes (5): interaction_models.dart, pk_models.dart, room_models.dart, seat_models.dart, signaling_message.dart
@@ -338,7 +344,7 @@ Nodes (14): build, _buildDefaultEmptySeat, _buildDefaultOccupiedSeat, childAspec
 
 ### Community 57 - "lobby_screen.dart"
 Cohesion: 0.11
-Nodes (17): dart:math, build, createState, dispose, _enterLiveRoom, _initLobbyClient, initState, _lobbyClient (+9 more)
+Nodes (19): dart:math, build, createState, dispose, _enterLiveRoom, _initLobbyClient, initState, _lobbyClient (+11 more)
 
 ### Community 58 - "StatelessWidget"
 Cohesion: 0.11
@@ -355,6 +361,10 @@ Nodes (9): wWinMain(), string, wchar_t, CreateAndAttachConsole(), GetCommandLine
 ### Community 61 - "omnicast_viewers_bottom_sheet.dart"
 Cohesion: 0.18
 Nodes (12): ../core/omnicast_client.dart, build, client, enableHostKick, LiveRoomViewersDialog, OmniCastViewersBottomSheet, OmniCastViewersDialog, show (+4 more)
+
+### Community 62 - "List"
+Cohesion: 0.20
+Nodes (10): build, createState, didUpdateWidget, dispose, LiveChatView, _LiveChatViewState, messages, _scrollController (+2 more)
 
 ### Community 63 - "manifest.json"
 Cohesion: 0.18
@@ -377,8 +387,8 @@ Cohesion: 0.18
 Nodes (8): dart:convert, generate, OmniCastTokenGenerator, package:crypto/crypto.dart, package:http/http.dart, package:http/testing.dart, main, main
 
 ### Community 68 - "omnicast_live_chat.dart"
-Cohesion: 0.04
-Nodes (46): ../auth/omnicast_token_generator.dart, Duration, build, createState, didUpdateWidget, dispose, LiveChatView, _LiveChatViewState (+38 more)
+Cohesion: 0.11
+Nodes (18): _addMessage, _bindChatListeners, build, _buildChatItem, _buildGiftItem, _buildJoinItem, _buildLeaveItem, client (+10 more)
 
 ### Community 73 - "omnicast_live_header.dart"
 Cohesion: 0.11
@@ -392,13 +402,9 @@ Nodes (16): int?, copyWith, custom, facingMode, frameRate, height, maxBitrate, p
 Cohesion: 0.12
 Nodes (15): Gradient?, PKState, borderRadius, build, _formatTimer, height, hostGradient, opponentGradient (+7 more)
 
-### Community 83 - "gift_modal.dart"
-Cohesion: 0.17
-Nodes (12): ../config/app_constants.dart, DemoGift, build, createState, GiftModal, _GiftModalState, hostId, initState (+4 more)
-
-### Community 84 - "app_constants.dart"
-Cohesion: 0.15
-Nodes (12): AppConstants, availableGifts, coins, defaultAndroidEmulator, defaultLanIP, defaultLocalhost, icon, id (+4 more)
+### Community 83 - "app_constants.dart"
+Cohesion: 0.08
+Nodes (24): ../config/app_constants.dart, AppConstants, availableGifts, coins, defaultAndroidEmulator, defaultLanIP, defaultLocalhost, DemoGift (+16 more)
 
 ### Community 85 - "🚀 OmniCast Flutter SDK — Plug-and-Play Quickstart Guide"
 Cohesion: 0.17
@@ -409,23 +415,23 @@ Cohesion: 0.67
 Nodes (3): ChangeNotifier, MediaStreamManager, RoomState
 
 ## Knowledge Gaps
-- **1411 isolated node(s):** `AppConstants`, `defaultLocalhost`, `defaultAndroidEmulator`, `defaultLanIP`, `availableGifts` (+1406 more)
+- **1414 isolated node(s):** `AppConstants`, `defaultLocalhost`, `defaultAndroidEmulator`, `defaultLanIP`, `availableGifts` (+1409 more)
   These have ≤1 connection - possible missing edges or undocumented components.
-- **8 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **9 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `_` connect `_` to `media_controller.dart`, `room_manager.dart`, `media_stream_manager.dart`, `omnicast_flying_hearts_overlay.dart`, `pk_manager.dart`, `seat_manager.dart`, `data_channel_manager.dart`, `room_models.dart`, `gift_overlay_manager.dart`, `interaction_manager.dart`, `omnicast_pk_battle_view.dart`, `webrtc_stats_monitor.dart`, `audio_level_detector.dart`, `package:flutter/foundation.dart`, `omnicast_api.dart`, `omnicast_native_viewport_tracker.dart`, `global_media_config.dart`, `bool get`, `omnicast_stage_grid.dart`, `StatelessWidget`, `omnicast_viewers_bottom_sheet.dart`, `omnicast_live_chat.dart`, `omnicast_live_header.dart`, `pk_score_progress_bar.dart`, `RoomState`?**
-  _High betweenness centrality (0.157) - this node is a cross-community bridge._
-- **Why does `OmniCastClient` connect `StatelessWidget` to `omnicast_live_room.dart`, `_`, `omnicast_live_chat.dart`, `omnicast_flying_hearts_overlay.dart`, `omnicast_live_header.dart`, `live_room_screen.dart`, `omnicast_dynamic_stage.dart`, `media_control_bar.dart`, `omnicast_stage_grid.dart`, `lobby_screen.dart`, `omnicast_video_canvas.dart`, `omnicast_room_list_view.dart`, `omnicast_viewers_bottom_sheet.dart`?**
-  _High betweenness centrality (0.039) - this node is a cross-community bridge._
+- **Why does `_` connect `_` to `media_controller.dart`, `room_manager.dart`, `media_stream_manager.dart`, `omnicast_flying_hearts_overlay.dart`, `pk_manager.dart`, `seat_manager.dart`, `data_channel_manager.dart`, `room_models.dart`, `gift_overlay_manager.dart`, `interaction_manager.dart`, `omnicast_pk_battle_view.dart`, `webrtc_stats_monitor.dart`, `audio_level_detector.dart`, `package:flutter/foundation.dart`, `omnicast_api.dart`, `omnicast_native_viewport_tracker.dart`, `global_media_config.dart`, `bool get`, `omnicast_stage_grid.dart`, `StatelessWidget`, `omnicast_viewers_bottom_sheet.dart`, `List`, `omnicast_live_header.dart`, `pk_score_progress_bar.dart`, `RoomState`?**
+  _High betweenness centrality (0.156) - this node is a cross-community bridge._
+- **Why does `OmniCastClient` connect `StatelessWidget` to `omnicast_live_room.dart`, `_`, `omnicast_live_chat.dart`, `omnicast_live_header.dart`, `live_room_screen.dart`, `omnicast_dynamic_stage.dart`, `media_control_bar.dart`, `omnicast_gifting_bottom_sheet.dart`, `omnicast_stage_grid.dart`, `lobby_screen.dart`, `omnicast_video_canvas.dart`, `omnicast_room_list_view.dart`, `omnicast_viewers_bottom_sheet.dart`?**
+  _High betweenness centrality (0.037) - this node is a cross-community bridge._
 - **Why does `MediaStreamManager` connect `RoomState` to `_`, `media_controller.dart`, `webrtc_manager.dart`, `media_stream_manager.dart`, `omnicast_pk_battle_view.dart`, `omnicast_video_view.dart`?**
   _High betweenness centrality (0.013) - this node is a cross-community bridge._
 - **What connects `AppConstants`, `defaultLocalhost`, `defaultAndroidEmulator` to the rest of the system?**
-  _1411 weakly-connected nodes found - possible documentation gaps or missing edges._
+  _1414 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `room_state.dart` be split into smaller, more focused modules?**
-  _Cohesion score 0.024691358024691357 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.024096385542168676 - nodes in this community are weakly interconnected._
 - **Should `signaling_client.dart` be split into smaller, more focused modules?**
   _Cohesion score 0.030303030303030304 - nodes in this community are weakly interconnected._
 - **Should `signaling_message.dart` be split into smaller, more focused modules?**
