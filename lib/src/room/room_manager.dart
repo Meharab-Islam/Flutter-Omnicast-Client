@@ -1,3 +1,6 @@
+import '../auth/omnicast_auth.dart';
+import '../auth/omnicast_credentials.dart';
+import '../core/omnicast_ids.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../api/omnicast_api.dart';
@@ -60,6 +63,7 @@ class RoomManager {
     required RoomState roomState,
     OmniCastConfig? config,
     OmniCastApi? api,
+    OmniCastAuth? auth,
   }) : _signalingClient = signalingClient,
        _webRTCManager = webRTCManager,
        _roomState = roomState,
@@ -67,8 +71,73 @@ class RoomManager {
        _api =
            api ??
            OmniCastApi(config: config ?? const OmniCastConfig(hostUrl: '')) {
+    _auth = auth ?? (config == null ? null : OmniCastAuth(config: config, api: _api));
     _bindSignalingEvents();
     _bindStateNotifiers();
+    _bindErrorHandling();
+  }
+
+  OmniCastAuth? _auth;
+  StreamSubscription? _errorSubscription;
+
+  /// Validates the ids, obtains a token (explicit > tokenProvider > project key/secret) and applies the TURN servers
+  /// that come with it. Without a config (headless tests) the explicit token, or an empty one, is used.
+  Future<String> _resolveToken({
+    required String userId,
+    required String roomId,
+    required String role,
+    String? token,
+    Map<String, dynamic>? metadata,
+  }) async {
+    OmniCastIds.checkRoomId(roomId);
+    OmniCastIds.checkUserId(userId);
+    final auth = _auth;
+    if (auth == null) return token ?? '';
+    final creds = await auth.resolve(
+      OmniCastTokenRequest(
+        userId: userId,
+        roomId: roomId,
+        role: role,
+        userName: (metadata?['displayName'] ?? metadata?['user_name'] ?? metadata?['name']) as String?,
+        avatarUrl: (metadata?['avatarUrl'] ?? metadata?['avatar']) as String?,
+      ),
+      explicitToken: token,
+    );
+    final ice = creds.iceServers;
+    if (ice != null && ice.isNotEmpty) _webRTCManager.updateIceServers(ice);
+    // Let the signaling client fetch a fresh token if this one expires while the app is in the background.
+    _signalingClient.tokenRefresher ??= () async {
+      final rid = _roomState.roomId;
+      final uid = _roomState.userId;
+      if (uid == null) return null;
+      final fresh = await auth.resolve(OmniCastTokenRequest(
+        userId: uid,
+        roomId: rid,
+        role: _roomState.role == UserRole.host ? 'host' : 'viewer',
+      ));
+      return fresh.token;
+    };
+    return creds.token;
+  }
+
+  /// When the server refuses the join/publish that was just attempted (quota reached, room full, banned, not
+  /// allowed...) the half-started local session (camera, peer connection) is torn down so the app is not left
+  /// "in a room" that does not exist. The error itself is delivered on `SignalingClient.onError`.
+  void _bindErrorHandling() {
+    _errorSubscription = _signalingClient.onError.listen((err) {
+      if (!err.isSessionFatal || !_roomState.isInRoom) return;
+      if (err.roomId != null && err.roomId != _roomState.roomId) return;
+      OmniCastLogger.error('[RoomManager] Session refused by server: $err');
+      unawaited(_abortRefusedSession());
+    });
+  }
+
+  Future<void> _abortRefusedSession() async {
+    _roomSyncTimer?.cancel();
+    _roomSyncTimer = null;
+    await _webRTCManager.closePeerConnection();
+    await _webRTCManager.mediaStreamManager.stopLocalMedia();
+    _roomState.reset();
   }
 
   void _bindStateNotifiers() {
@@ -446,15 +515,13 @@ class RoomManager {
   }) async {
     final mergedMetadata = {...?options.metadata, ...?metadata};
 
-    final effectiveToken = (token != null && token.isNotEmpty)
-        ? token
-        : (_config?.generateToken(
-                roomId: roomId,
-                userId: userId,
-                role: 'host',
-                metadata: mergedMetadata,
-              ) ??
-              '');
+    final effectiveToken = await _resolveToken(
+      userId: userId,
+      roomId: roomId,
+      role: 'host',
+      token: token,
+      metadata: mergedMetadata,
+    );
 
     _roomState.setSession(
       roomId: roomId,
@@ -549,15 +616,13 @@ class RoomManager {
     String? serverUrl,
     Map<String, dynamic>? metadata,
   }) async {
-    final effectiveToken = (token != null && token.isNotEmpty)
-        ? token
-        : (_config?.generateToken(
-                roomId: roomId,
-                userId: userId,
-                role: 'viewer',
-                metadata: metadata,
-              ) ??
-              '');
+    final effectiveToken = await _resolveToken(
+      userId: userId,
+      roomId: roomId,
+      role: 'viewer',
+      token: token,
+      metadata: metadata,
+    );
 
     final wsUrl = serverUrl ?? _config?.hostUrl ?? _signalingClient.wsUrl;
     if (wsUrl != null) {
@@ -788,6 +853,7 @@ class RoomManager {
   void dispose() {
     _batchDebounceTimer?.cancel();
     _signalingSubscription?.cancel();
+    _errorSubscription?.cancel();
     _roomState.removeListener(_syncGranularNotifiers);
     _roomClosedByHostController.close();
     _kickedFromRoomController.close();

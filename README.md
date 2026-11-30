@@ -1,6 +1,6 @@
 # 🚀 OmniCast Client Flutter SDK
 
-[![pub package](https://img.shields.io/badge/pub-v0.0.1-blue.svg)](https://pub.dev/packages/omnicast_client)
+[![pub package](https://img.shields.io/badge/pub-v0.1.0-blue.svg)](https://pub.dev/packages/omnicast_client)
 [![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B?logo=flutter)](https://flutter.dev)
 [![WebRTC](https://img.shields.io/badge/WebRTC-SFU-FF3E00?logo=webrtc)](https://webrtc.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -143,21 +143,117 @@ flutter pub get
 
 ---
 
-## 🔑 Initialization & Auth (Clean One-Time Credentials)
+## 🔑 Initialization & Auth
 
-Pass your server credentials directly into `OmniCastClient.init()` once (e.g. in `main.dart`). The SDK handles token generation and signaling verification internally so your UI stays clean:
+An OmniCast server hosts many **projects** (tenants). Every project has its own API key + secret, its own rooms,
+limits and webhook, and cannot see another project's data. The SDK never signs tokens itself any more: a
+**session token** is issued by the server for your project, and the server decides what it allows.
+
+### Production: your backend issues the token (recommended)
+
+Keep the API key + secret on **your** backend. The app asks your backend, which calls the OmniCast server:
 
 ```dart
-import 'package:omnicast_client/omnicast_client.dart';
-
 final client = await OmniCastClient.init(
-  hostUrl: 'wss://omnilive.lolipoplive.top/ws',
-  apiUrl: 'https://omnilive.lolipoplive.top/api',
-  apiKey: 'lms_7bbf0edd6408a3cd2be603d3968c10cc',
-  apiSecret: 'sec_fc23871c858486a0c131090dde7a8c4a5ee6d6848ff8dd61',
-  jwtSecret: '538535f0fb375b1b082292c580cb2f321aba94cb8752ed4a8bd30f36dd925567',
+  serverUrl: 'live.example.com',
+  lobbyUserId: currentUser.id, // optional: connect right away so you can list rooms
+  tokenProvider: (req) async {
+    // req.userId, req.roomId (null = lobby), req.role ('host' | 'viewer'), req.userName ...
+    final res = await http.post(
+      Uri.parse('https://api.example.com/live/token'),
+      headers: {'Authorization': 'Bearer ${session.accessToken}', 'Content-Type': 'application/json'},
+      body: jsonEncode(req.toJson()),
+    );
+    if (res.statusCode != 200) throw Exception('token request failed: ${res.statusCode}');
+    return OmniCastCredentials.fromServerJson(jsonDecode(res.body)); // token + TURN servers
+  },
 );
 ```
+
+Your backend (example: Laravel) authenticates **your** user, decides whether they may host/join, and forwards to the
+OmniCast server. It must never trust `role` blindly: a normal user must not get `host`.
+
+```php
+// POST /live/token  (behind your own auth middleware)
+$res = Http::withHeaders(['X-API-KEY' => config('omnicast.key'), 'X-API-SECRET' => config('omnicast.secret')])
+    ->post(config('omnicast.url').'/api/auth/token', [
+        'api_key'    => config('omnicast.key'),
+        'api_secret' => config('omnicast.secret'),
+        'user_id'    => (string) $request->user()->id,          // from YOUR session, not from the request body
+        'user_name'  => $request->user()->name,
+        'room_id'    => $request->input('room_id'),
+        'role'       => $request->user()->canHost() ? $request->input('role', 'viewer') : 'viewer',
+    ]);
+return response()->json($res->json(), $res->status());
+```
+
+The response (`token`, `expires_in`, `ice_servers` with short-lived TURN credentials) goes straight back to the app.
+The SDK applies the TURN servers automatically (needed for users on mobile networks / strict NATs) and asks the
+provider again if the token has expired when it reconnects.
+
+### Development: key + secret in the app
+
+For a quick start you can let the SDK ask the server itself. **Do not ship this**: anyone who unpacks the app can read
+the secret and act as your project.
+
+```dart
+final client = await OmniCastClient.init(
+  serverUrl: 'live.example.com',
+  apiKey: 'YOUR_API_KEY',
+  apiSecret: 'YOUR_API_SECRET',
+  lobbyUserId: 'dev-user',
+);
+```
+
+### Token rules (enforced by the server)
+
+- A token is bound to **one project**, **one user** and, for `createRoom`/`joinRoom`, **one room**. It cannot be used
+  to enter another room.
+- Room ids: letters, digits, `.`, `_`, `-`, max 128 characters. User ids: 1-128 characters without spaces or
+  `* ? [ ] \`. The SDK checks this locally and throws `OmniCastException(invalidRoomId / invalidUserId)`.
+- A viewer cannot publish until the host accepts a seat request; role and permissions are never taken from the app.
+
+### Handling refusals
+
+Server decisions arrive asynchronously on `client.onError`; REST/local failures are thrown as `OmniCastException`.
+
+```dart
+client.onError.listen((e) {
+  switch (e.code) {
+    case OmniCastErrorCode.tenantLimitExceeded: // e.limit: max_concurrent_rooms | max_participants_total
+      showSnack('Live is at capacity right now, try again later');
+    case OmniCastErrorCode.roomFull:
+      showSnack('This room is full');
+    case OmniCastErrorCode.userBanned:
+      showSnack('You were removed from this room');
+    case OmniCastErrorCode.rateLimited: // chat too fast, API rate limit
+      break;
+    case OmniCastErrorCode.unauthorized:   // token rejected / expired
+    case OmniCastErrorCode.tenantSuspended: // project suspended by the operator
+      signOutOrContactSupport();
+    default:
+      log('live error: $e');
+  }
+});
+```
+
+When the server refuses a join or publish (`e.isSessionFatal`), the SDK tears down the half-started local session
+(camera, peer connection) so your UI is not left "in a room" that does not exist.
+
+### Listing rooms
+
+`client.fetchRooms()` always returns **your project's** rooms: over the authenticated WebSocket when connected (token
+based, no secret in the app), otherwise over REST with the project key. `autoWatchRooms` and
+`client.liveRoomsNotifier` use it. The unauthenticated `/rooms` endpoint only shows the server's default project.
+
+### Upgrading from 0.0.x
+
+- Tokens are no longer signed inside the app. Use `tokenProvider` (production) or `apiKey` + `apiSecret`
+  (development). `jwtSecret` / `OmniCastTokenGenerator` still work **only** with `legacyLocalTokens: true`, for old
+  single-project servers; those tokens carry no project and need the server's signing secret inside the app.
+- `autoConnect` without a token cannot work on any server that requires authentication; pass `lobbyUserId` (and a
+  token source) instead.
+- Chat sender ids now come from the server, not from the message body.
 
 ---
 
@@ -562,9 +658,9 @@ class _LiveStreamScreenState extends State<LiveStreamScreen> {
     client = await OmniCastClient.init(
       hostUrl: 'wss://omnilive.lolipoplive.top/ws',
       apiUrl: 'https://omnilive.lolipoplive.top/api',
-      apiKey: 'lms_7bbf0edd6408a3cd2be603d3968c10cc',
-      apiSecret: 'sec_fc23871c858486a0c131090dde7a8c4a5ee6d6848ff8dd61',
-      jwtSecret: '538535f0fb375b1b082292c580cb2f321aba94cb8752ed4a8bd30f36dd925567',
+      apiKey: 'YOUR_API_KEY',
+      apiSecret: 'YOUR_API_SECRET',
+      jwtSecret: '<server JWT secret - never put this in an app>',
     );
 
     // 2. Join or Host directly - the SDK signs and verifies the token internally!

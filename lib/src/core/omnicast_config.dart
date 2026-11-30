@@ -1,3 +1,4 @@
+import '../auth/omnicast_credentials.dart';
 import '../auth/omnicast_token_generator.dart';
 
 /// Configuration parameters for initializing [OmniCastClient] with server credentials and token-based auth.
@@ -10,14 +11,31 @@ class OmniCastConfig {
   /// Example: `https://testlive.lolipoplive.top/api`
   final String? apiUrl;
 
-  /// Public API Key identifying the project/application.
+  /// Public API Key identifying the project/application (tenant).
   final String? apiKey;
 
-  /// Private API Secret for backend authentication.
+  /// Private API Secret of the project.
+  ///
+  /// **Do not ship this in a production app.** Anyone who unpacks the app can read it. It exists so you can try
+  /// the SDK quickly: with [apiKey] + [apiSecret] the SDK asks the OmniCast server for tokens itself. In production
+  /// use [tokenProvider] and keep the secret on your backend.
   final String? apiSecret;
 
-  /// Secret key specifically used for signing and verifying JWT room tokens.
-  /// If omitted, automatically defaults to [apiSecret].
+  /// Returns a session token (and TURN credentials) for a user. Implement it by calling YOUR backend, which calls
+  /// the OmniCast server (`POST /api/auth/token`) with the project's API key and secret. Takes precedence over
+  /// [apiKey]/[apiSecret].
+  final OmniCastTokenProvider? tokenProvider;
+
+  /// Fetch STUN/TURN servers from the server when the token source did not supply any. Without TURN, users behind
+  /// strict NATs or mobile carriers cannot connect. Defaults to true.
+  final bool autoFetchIceServers;
+
+  /// Deprecated escape hatch for old single-tenant servers: sign tokens inside the app with [jwtSecret]
+  /// (or [apiSecret]). Such tokens carry no project (tenant) claim and put the server's signing secret in the app,
+  /// so anyone holding it can mint tokens with any role. Defaults to false.
+  final bool legacyLocalTokens;
+
+  /// Secret used only for [legacyLocalTokens]. Defaults to [apiSecret].
   final String? jwtSecret;
 
   /// Optional custom ICE (STUN/TURN) server configurations.
@@ -41,6 +59,9 @@ class OmniCastConfig {
     this.apiKey,
     this.apiSecret,
     String? jwtSecret,
+    this.tokenProvider,
+    this.autoFetchIceServers = true,
+    this.legacyLocalTokens = false,
     this.iceServers = const [
       {'urls': 'stun:stun.l.google.com:19302'},
       {'urls': 'stun:stun1.l.google.com:19302'},
@@ -59,6 +80,9 @@ class OmniCastConfig {
     String? apiKey,
     String? apiSecret,
     String? jwtSecret,
+    OmniCastTokenProvider? tokenProvider,
+    bool autoFetchIceServers = true,
+    bool legacyLocalTokens = false,
     List<Map<String, dynamic>>? iceServers,
     Duration heartbeatInterval = const Duration(seconds: 15),
     Duration reconnectDelay = const Duration(seconds: 3),
@@ -94,6 +118,9 @@ class OmniCastConfig {
       apiKey: apiKey,
       apiSecret: apiSecret,
       jwtSecret: jwtSecret ?? apiSecret,
+      tokenProvider: tokenProvider,
+      autoFetchIceServers: autoFetchIceServers,
+      legacyLocalTokens: legacyLocalTokens,
       iceServers:
           iceServers ??
           [
@@ -203,7 +230,10 @@ class OmniCastConfig {
     return '$scheme$raw';
   }
 
-  /// Automatically generates a signed JWT token using the configured credentials.
+  /// Signs a token inside the app with [jwtSecret]. Deprecated: such tokens carry no project (tenant) and require the
+  /// server's signing secret in the app. Prefer [tokenProvider], or [apiKey] + [apiSecret] while developing.
+  @Deprecated('Use OmniCastConfig.tokenProvider (production) or apiKey + apiSecret (development). '
+      'Local signing needs the server signing secret inside the app and produces tokens without a project.')
   String generateToken({
     required String roomId,
     required String userId,

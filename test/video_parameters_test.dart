@@ -91,6 +91,24 @@ void main() {
     });
   });
 
+  group('WebRTCManager simulcast publishing', () {
+    test('declares q/h/f encodings matching the SFU layer contract', () {
+      final encs = WebRTCManager.simulcastEncodings();
+      expect(encs.map((e) => e.rid).toList(), ['q', 'h', 'f']);
+      expect(encs.map((e) => e.scaleResolutionDownBy).toList(), [4.0, 2.0, 1.0]);
+      expect(encs.map((e) => e.maxBitrate).toList(), [150000, 500000, 1200000]);
+      expect(encs.every((e) => e.active), isTrue);
+    });
+
+    test('simulcast is off until a sender really exposes multiple encodings', () {
+      final streamManager = MediaStreamManager();
+      final webRTC = WebRTCManager(mediaStreamManager: streamManager);
+      expect(webRTC.simulcastEnabled, isFalse);
+      streamManager.dispose();
+      webRTC.dispose();
+    });
+  });
+
   group('MediaController Simulcast & Dynacast Toggles', () {
     test('manages simulcast layer selection and dynacast toggles', () {
       final signaling = SignalingClient();

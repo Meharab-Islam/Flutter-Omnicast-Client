@@ -45,9 +45,8 @@ class _LobbyScreenState extends State<LobbyScreen> {
         RegExp(r'^\d+\.\d+\.\d+\.\d+').hasMatch(server);
     final client = await OmniCastClient.init(
       serverUrl: server,
-      apiKey: 'dev_api_key_123',
-      apiSecret: 'dev_api_secret_456',
-      jwtSecret: 'super_secret_jwt_key_789',
+      apiKey: const String.fromEnvironment('OMNICAST_API_KEY'),
+      apiSecret: const String.fromEnvironment('OMNICAST_API_SECRET'),
       isSecure: isLocal ? false : null,
       autoConnect: false,
       autoWatchRooms: true,

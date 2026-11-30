@@ -47,6 +47,7 @@ void main() {
           apiKey: 'test_key',
           apiSecret: 'test_secret_1234567890123456',
           jwtSecret: 'jwt_secret_1234567890123456',
+          legacyLocalTokens: true, // this test exercises the deprecated offline signing path
         );
 
         final roomManager = RoomManager(

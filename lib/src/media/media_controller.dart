@@ -1,3 +1,6 @@
+import '../auth/omnicast_auth.dart';
+import '../auth/omnicast_credentials.dart';
+import '../core/omnicast_ids.dart';
 import 'dart:async';
 import 'package:flutter/widgets.dart';
 import '../core/omnicast_config.dart';
@@ -204,15 +207,25 @@ class MediaController with WidgetsBindingObserver {
     VideoParameters? videoParameters,
     bool? enableSimulcast,
   }) async {
-    final effectiveToken = (token != null && token.isNotEmpty)
-        ? token
-        : (_config?.generateToken(
-                roomId: roomId,
-                userId: userId,
-                role: 'host',
-                metadata: metadata,
-              ) ??
-              '');
+    OmniCastIds.checkRoomId(roomId);
+    OmniCastIds.checkUserId(userId);
+    String effectiveToken = token ?? '';
+    final cfg = _config;
+    if (cfg != null) {
+      final creds = await OmniCastAuth(config: cfg).resolve(
+        OmniCastTokenRequest(
+          userId: userId,
+          roomId: roomId,
+          role: 'host',
+          userName: (metadata?['displayName'] ?? metadata?['user_name'] ?? metadata?['name']) as String?,
+          avatarUrl: (metadata?['avatarUrl'] ?? metadata?['avatar']) as String?,
+        ),
+        explicitToken: token,
+      );
+      effectiveToken = creds.token;
+      final ice = creds.iceServers;
+      if (ice != null && ice.isNotEmpty) _webRTCManager.updateIceServers(ice);
+    }
 
     _roomState.setSession(
       roomId: roomId,
@@ -461,8 +474,20 @@ class MediaController with WidgetsBindingObserver {
   }
 
   /// Enables or disables adaptive streaming bandwidth management for viewers.
+  ///
+  /// `true` hands layer selection back to the SFU's bandwidth-based ABR (`request_layer` = `auto`);
+  /// `false` pins the viewer to the currently selected layer ([currentSimulcastLayer]).
   void enableAdaptiveStreaming(bool enable) {
     _adaptiveStreamingEnabled = enable;
+    if (_roomState.isAudioOnly) return;
+    _signalingClient.send(
+      SignalingMessage(
+        event: 'request_layer',
+        roomId: '',
+        userId: '',
+        payload: {'layer': enable ? 'auto' : simulcastLayerNotifier.value},
+      ),
+    );
   }
 
   /// Enables or disables Dynacast smart publisher layer muting.

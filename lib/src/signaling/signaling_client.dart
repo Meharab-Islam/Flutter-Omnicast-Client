@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
+import '../core/omnicast_error.dart';
 import '../models/interaction_models.dart';
 import '../models/room_models.dart';
 import '../models/seat_models.dart';
@@ -47,16 +49,22 @@ class SignalingClient {
   final _mediaStateController = StreamController<SignalingMessage>.broadcast();
   final _roomCreatedController = StreamController<RoomModel>.broadcast();
   final _roomClosedController = StreamController<String>.broadcast();
+  final _errorController = StreamController<OmniCastError>.broadcast();
+  final _roomListController = StreamController<List<RoomModel>>.broadcast();
 
   // Reconnection state
   bool autoReconnect;
   Timer? _reconnectTimer;
   int _reconnectAttempts = 0;
 
+  /// Used only to find out *why* a WebSocket handshake was refused (see [_classifyConnectionError]).
+  final http.Client? _probeClient;
+
   SignalingClient({
     this.heartbeatInterval = const Duration(seconds: 15),
     this.autoReconnect = true,
-  });
+    http.Client? probeClient,
+  }) : _probeClient = probeClient;
 
   // Getters
   ClientConnectionState get connectionState => _connectionState;
@@ -91,6 +99,26 @@ class SignalingClient {
       _mediaStateController.stream;
   Stream<RoomModel> get onRoomCreated => _roomCreatedController.stream;
   Stream<String> get onRoomClosed => _roomClosedController.stream;
+
+  /// Refusals and failures reported by the server (quota reached, not allowed, room full, rate limited, ...) and
+  /// connection failures such as rejected or expired tokens.
+  Stream<OmniCastError> get onError => _errorController.stream;
+
+  /// Room lists delivered by the server in answer to [requestRoomList].
+  Stream<List<RoomModel>> get onRoomList => _roomListController.stream;
+
+  /// Called before (re)connecting when the current token has expired or was rejected. Return a fresh token, or null
+  /// to keep the old one. Set by the SDK when a `tokenProvider` is configured.
+  Future<String?> Function()? tokenRefresher;
+
+  /// Asks the server for the live rooms of the connected project (WebSocket `get_rooms`). Unlike the unauthenticated
+  /// REST listing this is always scoped to the project of the token.
+  Future<List<RoomModel>> requestRoomList({Duration timeout = const Duration(seconds: 5)}) async {
+    if (!isConnected) return const [];
+    final reply = _roomListController.stream.first.timeout(timeout, onTimeout: () => const []);
+    send(const SignalingMessage(event: 'get_rooms', roomId: '', userId: ''));
+    return reply;
+  }
 
   /// Connects to the OmniCast WebSocket signaling server.
   Future<void> connect({required String wsUrl, String? token}) async {
@@ -143,7 +171,7 @@ class SignalingClient {
         uri = uri.replace(queryParameters: queryParams);
       }
 
-      OmniCastLogger.log('[SignalingClient] Connecting to WebSocket: $uri');
+      OmniCastLogger.log('[SignalingClient] Connecting to WebSocket: ${uri.replace(queryParameters: {...uri.queryParameters, if (uri.queryParameters.containsKey('token')) 'token': '***'})}');
 
       await _cleanupActiveConnection();
 
@@ -162,10 +190,71 @@ class SignalingClient {
       _startHeartbeat();
       OmniCastLogger.log('[SignalingClient] WebSocket successfully connected.');
     } catch (e) {
-      OmniCastLogger.error('[SignalingClient] Connection error: $e');
+      OmniCastLogger.error('[SignalingClient] Connection error: ${_redact(e.toString())}');
       _updateState(ClientConnectionState.disconnected);
-      rethrow;
+      final err = await _classifyConnectionError(e);
+      _errorController.add(err);
+      throw OmniCastException(err);
     }
+  }
+
+  /// Turns a failed WebSocket handshake into a typed error.
+  ///
+  /// dart:io reports a refused upgrade only as "was not upgraded to websocket" without the HTTP status, so the
+  /// server is asked once more with a plain upgrade request to read the status: 401 = missing/invalid/expired token,
+  /// 403 = suspended project, 503 = draining. (Browsers hide the status entirely; there the error stays
+  /// `connectionFailed`.)
+  Future<OmniCastError> _classifyConnectionError(Object e) async {
+    final text = _redact(e.toString());
+    int? status = int.tryParse(RegExp(r'status code:\s*(\d{3})').firstMatch(text)?.group(1) ?? '');
+    if (status == null && text.contains('was not upgraded') && _wsUrl != null) {
+      status = await _probeHandshakeStatus();
+    }
+    if (status == 401 || status == 403 || status == 503) {
+      return OmniCastError.fromHttp(status!, body: 'WebSocket handshake rejected (HTTP $status)');
+    }
+    return OmniCastError(
+      code: OmniCastErrorCode.connectionFailed,
+      message: 'WebSocket connection failed: $text',
+      statusCode: status,
+    );
+  }
+
+  /// Removes session tokens from text that ends up in logs or error messages.
+  static String _redact(String text) => text.replaceAll(RegExp(r'token=[^&#\s\x27"]+'), 'token=***');
+
+  Future<int?> _probeHandshakeStatus() async {
+    final client = _probeClient ?? http.Client();
+    try {
+      var uri = Uri.parse(_wsUrl!);
+      final query = Map<String, String>.from(uri.queryParameters);
+      if (_token != null && _token!.isNotEmpty) query['token'] = _token!;
+      uri = uri.replace(scheme: uri.scheme == 'wss' ? 'https' : 'http', queryParameters: query);
+      final res = await client.get(uri, headers: const {
+        'Connection': 'Upgrade',
+        'Upgrade': 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+      }).timeout(const Duration(seconds: 3));
+      return res.statusCode;
+    } catch (_) {
+      return null;
+    } finally {
+      if (_probeClient == null) client.close();
+    }
+  }
+
+  /// Reads the `exp` claim of a JWT (seconds since epoch) without verifying it.
+  static DateTime? tokenExpiry(String? token) {
+    if (token == null) return null;
+    try {
+      final parts = token.split('.');
+      if (parts.length < 2) return null;
+      final payload = jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1])))) as Map<String, dynamic>;
+      final exp = payload['exp'];
+      if (exp is num) return DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000);
+    } catch (_) {}
+    return null;
   }
 
   void _onDataReceived(dynamic rawData) async {
@@ -214,9 +303,19 @@ class SignalingClient {
 
       case SignalingEvents.chat:
         if (msg.payload is Map<String, dynamic>) {
-          _chatController.add(
-            ChatMessage.fromJson(msg.payload as Map<String, dynamic>),
-          );
+          final chat = ChatMessage.fromJson(msg.payload as Map<String, dynamic>);
+          // The server stamps the real sender on the envelope; the payload is written by the sender and can lie.
+          _chatController.add(msg.userId.isEmpty || msg.userId == chat.senderId
+              ? chat
+              : ChatMessage(
+                  id: chat.id,
+                  senderId: msg.userId,
+                  senderName: chat.senderName,
+                  senderAvatar: chat.senderAvatar,
+                  text: chat.text,
+                  senderLevel: chat.senderLevel,
+                  timestamp: chat.timestamp,
+                ));
         } else if (msg.payload is String) {
           _chatController.add(
             ChatMessage(
@@ -305,6 +404,25 @@ class SignalingClient {
         }
         break;
 
+      case 'error':
+        final err = OmniCastError.fromSignaling(msg);
+        if (err != null) {
+          OmniCastLogger.error('[SignalingClient] Server error: $err');
+          _errorController.add(err);
+        }
+        break;
+
+      case 'room_list':
+        final raw = msg.payload;
+        if (raw is List) {
+          _roomListController.add(
+            raw.whereType<Map>().map((e) => RoomModel.fromJson(Map<String, dynamic>.from(e))).toList(),
+          );
+        } else {
+          _roomListController.add(const []);
+        }
+        break;
+
       case SignalingEvents.ping:
         // Automatically reply with pong
         send(
@@ -351,6 +469,11 @@ class SignalingClient {
       if (_isDisposed || isConnected || _wsUrl == null) return;
       try {
         OmniCastLogger.log('[SignalingClient] Reconnecting WebSocket...');
+        final exp = tokenExpiry(_token);
+        if (tokenRefresher != null && exp != null && DateTime.now().isAfter(exp.subtract(const Duration(minutes: 1)))) {
+          final fresh = await tokenRefresher!();
+          if (fresh != null && fresh.isNotEmpty) _token = fresh;
+        }
         await _establishConnection();
         _reconnectAttempts = 0;
         _reconnectedController.add(null);
@@ -358,6 +481,23 @@ class SignalingClient {
           '[SignalingClient] WebSocket successfully reconnected!',
         );
       } catch (e) {
+        final unauthorized = e is OmniCastException &&
+            (e.code == OmniCastErrorCode.unauthorized || e.code == OmniCastErrorCode.tenantSuspended);
+        if (unauthorized && tokenRefresher != null && _reconnectAttempts <= 1) {
+          // The token may have been revoked or expired: try once with a fresh one.
+          try {
+            final fresh = await tokenRefresher!();
+            if (fresh != null && fresh.isNotEmpty && fresh != _token) {
+              _token = fresh;
+              _scheduleReconnect();
+              return;
+            }
+          } catch (_) {}
+        }
+        if (unauthorized) {
+          OmniCastLogger.error('[SignalingClient] Reconnect stopped: the server rejected the token ($e)');
+          return; // retrying with the same rejected token can never succeed
+        }
         OmniCastLogger.error(
           '[SignalingClient] Auto-reconnect retry failed ($e), retrying...',
         );
@@ -470,5 +610,7 @@ class SignalingClient {
     await _mediaStateController.close();
     await _roomCreatedController.close();
     await _roomClosedController.close();
+    await _errorController.close();
+    await _roomListController.close();
   }
 }

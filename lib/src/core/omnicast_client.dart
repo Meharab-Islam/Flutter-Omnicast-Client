@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../api/omnicast_api.dart';
+import '../auth/omnicast_auth.dart';
+import '../auth/omnicast_credentials.dart';
+import 'omnicast_error.dart';
 import '../datachannel/data_channel_manager.dart';
 import '../interaction/interaction_manager.dart';
 import '../media/media_controller.dart';
@@ -20,6 +23,7 @@ import '../webrtc/webrtc_manager.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../utils/omnicast_logger.dart';
 import 'omnicast_config.dart';
+import 'omnicast_ids.dart';
 
 /// The central production SDK Facade for OmniCast Live & WebRTC SFU engine.
 ///
@@ -45,6 +49,7 @@ class OmniCastClient {
 
   // Sub-module managers
   late final OmniCastApi _api;
+  late final OmniCastAuth _auth;
   late final RoomManager _roomManager;
   late final MediaController _mediaController;
   late final SeatManager _seatManager;
@@ -137,15 +142,20 @@ class OmniCastClient {
 
   /// Initializes the [OmniCastClient] SDK using server credentials, SFU host URL, and media configuration.
   ///
-  /// Developers can simply provide their server domain (e.g. `testlive.lolipoplive.top`) and credentials:
+  /// Production: your backend issues session tokens (it holds the project's API key and secret):
   /// ```dart
   /// await OmniCastClient.init(
-  ///   serverUrl: 'testlive.lolipoplive.top',
-  ///   apiKey: 'dev_api_key_123',
-  ///   apiSecret: 'my_secret_key_456',
-  ///   enableLogging: false, // Turn on/off console logs
+  ///   serverUrl: 'live.example.com',
+  ///   tokenProvider: (req) async => OmniCastCredentials.fromServerJson(await myBackend.liveToken(req.toJson())),
   /// );
   /// ```
+  /// Development only: let the SDK request tokens with the project key and secret (they end up inside the app):
+  /// ```dart
+  /// await OmniCastClient.init(serverUrl: 'live.example.com', apiKey: 'YOUR_API_KEY', apiSecret: 'YOUR_API_SECRET');
+  /// ```
+  ///
+  /// [lobbyUserId] opens an authenticated lobby connection right away (no room), so rooms can be listed over the
+  /// socket before joining one.
   static Future<OmniCastClient> init({
     String? serverUrl,
     String? hostUrl,
@@ -153,6 +163,10 @@ class OmniCastClient {
     String? apiKey,
     String? apiSecret,
     String? jwtSecret,
+    OmniCastTokenProvider? tokenProvider,
+    bool autoFetchIceServers = true,
+    bool legacyLocalTokens = false,
+    String? lobbyUserId,
     GlobalMediaConfig? mediaConfig,
     String? token,
     bool autoConnect = true,
@@ -176,6 +190,9 @@ class OmniCastClient {
       apiKey: apiKey,
       apiSecret: apiSecret,
       jwtSecret: jwtSecret,
+      tokenProvider: tokenProvider,
+      autoFetchIceServers: autoFetchIceServers,
+      legacyLocalTokens: legacyLocalTokens,
       enableLogging: enableLogging,
       iceServers:
           iceServers ??
@@ -203,9 +220,19 @@ class OmniCastClient {
 
     if (autoConnect) {
       try {
+        // The server only accepts authenticated sockets. Without an explicit token, get a lobby token (no room) when
+        // a user id is known, so the app can list rooms before joining one.
+        var lobbyToken = token;
+        if ((lobbyToken == null || lobbyToken.isEmpty) && lobbyUserId != null && client._auth.canIssueTokens) {
+          OmniCastIds.checkUserId(lobbyUserId);
+          final creds = await client._auth.resolve(OmniCastTokenRequest(userId: lobbyUserId, role: 'viewer'));
+          lobbyToken = creds.token;
+          final ice = creds.iceServers;
+          if (ice != null && ice.isNotEmpty) client._webRTCManager.updateIceServers(ice);
+        }
         await client._signalingClient.connect(
           wsUrl: config.hostUrl,
-          token: token,
+          token: lobbyToken,
         );
       } catch (e) {
         OmniCastLogger.error(
@@ -233,7 +260,7 @@ class OmniCastClient {
   Future<List<RoomModel>> updateLiveRooms() async {
     if (_isDisposed) return [];
     try {
-      final rooms = await _api.getLiveRooms();
+      final rooms = await fetchRooms();
       if (!_isDisposed) {
         _liveRoomsNotifier.value = rooms;
       }
@@ -243,6 +270,23 @@ class OmniCastClient {
       return _liveRoomsNotifier.value;
     }
   }
+
+  /// Lists the live rooms of YOUR project.
+  ///
+  /// Uses the authenticated WebSocket (always scoped to the project of your token) when connected, then the
+  /// authenticated REST listing when an `apiKey` + `apiSecret` are configured. Only as a last resort the
+  /// unauthenticated `/rooms`, which on a multi-project server shows just the server's default project.
+  Future<List<RoomModel>> fetchRooms() async {
+    if (_signalingClient.isConnected && !_api.hasProjectCredentials) {
+      final viaSocket = await _signalingClient.requestRoomList();
+      // An empty answer may be a timeout; only trust it when it came from the socket.
+      if (viaSocket.isNotEmpty) return viaSocket;
+    }
+    return _api.getLiveRooms();
+  }
+
+  /// Server refusals and failures: project quota reached, room full, not allowed, rate limited, rejected token...
+  Stream<OmniCastError> get onError => _signalingClient.onError;
 
   /// Creates and starts a new live broadcasting room as Host.
   /// Automatically generates JWT auth token from credentials configured at SDK initialization.
@@ -286,12 +330,15 @@ class OmniCastClient {
 
   void _initSubManagers() {
     _api = OmniCastApi(config: config);
+    _auth = OmniCastAuth(config: config, api: _api);
 
     _roomManager = RoomManager(
       signalingClient: _signalingClient,
       webRTCManager: _webRTCManager,
       roomState: _roomState,
       config: config,
+      api: _api,
+      auth: _auth,
     );
 
     _mediaController = MediaController(

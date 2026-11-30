@@ -87,6 +87,13 @@ class WebRTCManager {
     );
   }
 
+  /// Replaces the STUN/TURN servers used for peer connections created from now on (existing connections keep theirs).
+  /// Called with the TURN credentials the server issues together with a session token.
+  void updateIceServers(List<Map<String, dynamic>> iceServers) {
+    if (iceServers.isEmpty) return;
+    rtcConfiguration['iceServers'] = iceServers;
+  }
+
   RTCPeerConnection? get peerConnection => _peerConnection;
   bool get hasPeerConnection => _peerConnection != null;
   bool get isNegotiating => _isNegotiating;
@@ -357,6 +364,35 @@ class WebRTCManager {
 
   /// Adds local media tracks to [RTCPeerConnection], configuring hardware-friendly H264/VP8 codecs,
   /// dynamic bitrate adaptation (1000-1200 kbps max), and maintain-framerate degradation preference for zero lag.
+  /// The 3 simulcast send encodings the SFU understands: RID `q` (quarter), `h` (half), `f` (full).
+  /// Order is low -> high, as expected by libwebrtc.
+  static List<RTCRtpEncoding> simulcastEncodings() => [
+        RTCRtpEncoding(
+          rid: 'q',
+          active: true,
+          scaleResolutionDownBy: 4.0,
+          maxBitrate: 150000,
+          minBitrate: 50000,
+          maxFramerate: 15,
+        ),
+        RTCRtpEncoding(
+          rid: 'h',
+          active: true,
+          scaleResolutionDownBy: 2.0,
+          maxBitrate: 500000,
+          minBitrate: 150000,
+          maxFramerate: 24,
+        ),
+        RTCRtpEncoding(
+          rid: 'f',
+          active: true,
+          scaleResolutionDownBy: 1.0,
+          maxBitrate: 1200000,
+          minBitrate: 300000,
+          maxFramerate: 30,
+        ),
+      ];
+
   Future<void> addLocalMediaTracks({bool enableSimulcast = false}) async {
     final pc = await initializePeerConnection();
     final localStream = mediaStreamManager.localStream;
@@ -412,6 +448,25 @@ class WebRTCManager {
           );
           await existingVideoTransceiver.sender.replaceTrack(videoTrack);
           _videoSender = existingVideoTransceiver.sender;
+        } else if (enableSimulcast) {
+          // Simulcast encodings can only be declared when the transceiver is created.
+          try {
+            final tx = await pc.addTransceiver(
+              track: videoTrack,
+              kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+              init: RTCRtpTransceiverInit(
+                direction: TransceiverDirection.SendRecv,
+                streams: [localStream],
+                sendEncodings: simulcastEncodings(),
+              ),
+            );
+            _videoSender = tx.sender;
+          } catch (simErr) {
+            OmniCastLogger.warn(
+              '[WebRTCManager] Simulcast transceiver failed, falling back to single stream: $simErr',
+            );
+            _videoSender = await pc.addTrack(videoTrack, localStream);
+          }
         } else {
           _videoSender = await pc.addTrack(videoTrack, localStream);
         }
@@ -419,6 +474,14 @@ class WebRTCManager {
         OmniCastLogger.warn(
           '[WebRTCManager] Note on video track attachment: $e',
         );
+      }
+
+      // Simulcast is only "on" if the sender really exposes >= 2 encodings.
+      try {
+        final encs = _videoSender?.parameters.encodings;
+        _simulcastEnabled = enableSimulcast && encs != null && encs.length >= 2;
+      } catch (_) {
+        _simulcastEnabled = false;
       }
 
       // Force VP8 codec preference over H264/VP9 for rock-solid packet loss & PLI resilience
@@ -469,14 +532,18 @@ class WebRTCManager {
             final params = videoSender.parameters;
             params.degradationPreference =
                 RTCDegradationPreference.MAINTAIN_FRAMERATE;
-            if (params.encodings != null && params.encodings!.isNotEmpty) {
+            if (!_simulcastEnabled &&
+                params.encodings != null &&
+                params.encodings!.isNotEmpty) {
               params.encodings![0].maxBitrate = 1200000;
               params.encodings![0].minBitrate = 300000;
               params.encodings![0].maxFramerate = 24;
             }
             await videoSender.setParameters(params);
             OmniCastLogger.log(
-              '[WebRTCManager] Configured clean VP8 video track with maxBitrate: 1200 kbps',
+              _simulcastEnabled
+                  ? '[WebRTCManager] Simulcast active: q/h/f layers (150k/500k/1200k)'
+                  : '[WebRTCManager] Configured clean VP8 video track with maxBitrate: 1200 kbps',
             );
           } catch (paramErr) {
             OmniCastLogger.warn(
@@ -592,9 +659,23 @@ class WebRTCManager {
 
       final params = vSender.parameters;
       if (params.encodings != null && params.encodings!.isNotEmpty) {
-        params.encodings![0].maxBitrate = maxBitrate;
-        params.encodings![0].minBitrate = minBitrate;
-        params.encodings![0].maxFramerate = maxFramerate;
+        if (_simulcastEnabled && params.encodings!.length > 1) {
+          // Cap each layer: never raise a layer above its own simulcast ceiling.
+          final ceilings = {for (final e in simulcastEncodings()) e.rid: e};
+          for (final enc in params.encodings!) {
+            final base = ceilings[enc.rid];
+            final layerMax = base?.maxBitrate ?? maxBitrate;
+            enc.maxBitrate = layerMax < maxBitrate ? layerMax : maxBitrate;
+            final layerMin = base?.minBitrate ?? minBitrate;
+            enc.minBitrate = layerMin < minBitrate ? layerMin : minBitrate;
+            final layerFps = base?.maxFramerate ?? maxFramerate;
+            enc.maxFramerate = layerFps < maxFramerate ? layerFps : maxFramerate;
+          }
+        } else {
+          params.encodings![0].maxBitrate = maxBitrate;
+          params.encodings![0].minBitrate = minBitrate;
+          params.encodings![0].maxFramerate = maxFramerate;
+        }
         await vSender.setParameters(params);
         OmniCastLogger.log(
           '[WebRTCManager] Dynamically updated publish bitrate for $occupiedSeatCount active seats: maxBitrate=$maxBitrate, fps=$maxFramerate',
@@ -672,7 +753,13 @@ class WebRTCManager {
         final parameters = sender.parameters;
         if (parameters.encodings != null && parameters.encodings!.isNotEmpty) {
           for (final encoding in parameters.encodings!) {
-            encoding.maxBitrate = maxBitrate;
+            // Simulcast: cap only, never lift a low layer (q/h) up to the cap.
+            final current = encoding.maxBitrate;
+            encoding.maxBitrate = (_simulcastEnabled &&
+                    current != null &&
+                    current < maxBitrate)
+                ? current
+                : maxBitrate;
             if (encoding.minBitrate != null &&
                 encoding.minBitrate! > maxBitrate) {
               encoding.minBitrate = maxBitrate ~/ 2;
@@ -1091,7 +1178,7 @@ class WebRTCManager {
       try {
         final decoded = jsonDecode(candidate);
         if (decoded != null) {
-          return addRemoteCandidate(decoded);
+          return await addRemoteCandidate(decoded);
         }
       } catch (_) {}
     }

@@ -58,10 +58,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
           RegExp(r'^\d+\.\d+\.\d+\.\d+').hasMatch(widget.session.serverUrl);
       _client = await OmniCastClient.init(
         serverUrl: widget.session.serverUrl,
-        apiKey: 'dev_api_key_123',
-        apiSecret: 'dev_api_secret_456',
-        jwtSecret: 'super_secret_jwt_key_789',
-        isSecure: isLocal ? false : null,
+        apiKey: const String.fromEnvironment('OMNICAST_API_KEY'),
+        apiSecret: const String.fromEnvironment('OMNICAST_API_SECRET'),
+          isSecure: isLocal ? false : null,
         enableLogging: true,
       );
 

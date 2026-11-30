@@ -19,7 +19,7 @@ void main() {
 
       expect(headers['X-API-KEY'], 'test_api_key_123');
       expect(headers['X-API-SECRET'], 'test_api_secret_456');
-      expect(headers['Authorization'], 'Bearer test_api_key_123');
+      expect(headers.containsKey('Authorization'), isFalse, reason: 'the server reads X-API-KEY/X-API-SECRET only');
       expect(headers['Content-Type'], 'application/json');
 
       api.dispose();

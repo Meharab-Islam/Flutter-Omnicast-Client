@@ -7,6 +7,10 @@ library;
 export 'src/core/omnicast_client.dart';
 export 'src/core/omnicast_config.dart';
 export 'src/auth/omnicast_token_generator.dart';
+export 'src/auth/omnicast_credentials.dart';
+export 'src/auth/omnicast_auth.dart';
+export 'src/core/omnicast_error.dart';
+export 'src/core/omnicast_ids.dart';
 export 'src/api/omnicast_api.dart';
 
 // Sub-Module Controllers & Managers

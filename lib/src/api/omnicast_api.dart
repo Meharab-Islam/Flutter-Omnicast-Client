@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import '../auth/omnicast_credentials.dart';
 import '../core/omnicast_config.dart';
+import '../core/omnicast_error.dart';
 import '../models/room_models.dart';
 import '../utils/omnicast_logger.dart';
 
@@ -12,22 +14,21 @@ class OmniCastApi {
   OmniCastApi({required this.config, http.Client? client})
     : _client = client ?? http.Client();
 
-  /// Headers automatically computed from the SDK initialization credentials.
+  /// Whether a project API key + secret are configured (server-side or development use).
+  bool get hasProjectCredentials =>
+      (config.apiKey?.isNotEmpty ?? false) && (config.apiSecret?.isNotEmpty ?? false);
+
+  /// Headers computed from the SDK initialization credentials. `X-API-KEY` / `X-API-SECRET` are what the server reads
+  /// (HTTP header names are case-insensitive);
+  /// they are only sent when both are configured, and never as a bearer token.
   Map<String, String> get defaultHeaders {
     final headers = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'application/json',
     };
-    if (config.apiKey != null && config.apiKey!.isNotEmpty) {
+    if (hasProjectCredentials) {
       headers['X-API-KEY'] = config.apiKey!;
-      headers['X-API-Key'] = config.apiKey!;
-      headers['x-api-key'] = config.apiKey!;
-      headers['Authorization'] = 'Bearer ${config.apiKey!}';
-    }
-    if (config.apiSecret != null && config.apiSecret!.isNotEmpty) {
       headers['X-API-SECRET'] = config.apiSecret!;
-      headers['X-API-Secret'] = config.apiSecret!;
-      headers['x-api-secret'] = config.apiSecret!;
     }
     return headers;
   }
@@ -52,6 +53,90 @@ class OmniCastApi {
     return host.replaceAll(RegExp(r'/+$'), '');
   }
 
+  Uri _apiUri(String path) {
+    final base = baseApiUrl;
+    final root = base.replaceAll(RegExp(r'/api$'), '');
+    return Uri.parse('$root/api$path');
+  }
+
+  Map<String, dynamic>? _tryJson(String body) {
+    try {
+      final d = jsonDecode(body);
+      return d is Map<String, dynamic> ? d : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Asks the OmniCast server for a session token (`POST /api/auth/token`) using [OmniCastConfig.apiKey] and
+  /// [OmniCastConfig.apiSecret]. The server decides the project from the key; the returned token is bound to it.
+  ///
+  /// This is the development path. In production your backend makes this call and your app uses
+  /// [OmniCastConfig.tokenProvider].
+  ///
+  /// Throws [OmniCastException]: `noCredentials`, `unauthorized` (bad key/secret), `tenantSuspended`,
+  /// `rateLimited`, `invalidRoomId`/`invalidUserId`, `connectionFailed`.
+  Future<OmniCastCredentials> fetchToken(
+    OmniCastTokenRequest request, {
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    if (!hasProjectCredentials) {
+      throw const OmniCastException(OmniCastError(
+        code: OmniCastErrorCode.noCredentials,
+        message: 'apiKey and apiSecret are required to request a token',
+      ));
+    }
+    final body = jsonEncode({
+      'api_key': config.apiKey,
+      'api_secret': config.apiSecret,
+      ...request.toJson(),
+    });
+
+    http.Response response;
+    try {
+      response = await _client.post(_apiUri('/auth/token'), headers: defaultHeaders, body: body).timeout(timeout);
+    } catch (e) {
+      throw OmniCastException(OmniCastError(
+        code: OmniCastErrorCode.connectionFailed,
+        message: 'Could not reach the OmniCast server to get a token: $e',
+      ));
+    }
+
+    final json = _tryJson(response.body);
+    if (response.statusCode != 200) {
+      throw OmniCastException(OmniCastError.fromHttp(response.statusCode, body: response.body, json: json));
+    }
+    try {
+      return OmniCastCredentials.fromServerJson(json ?? const {});
+    } on FormatException catch (e) {
+      throw OmniCastException(OmniCastError(
+        code: OmniCastErrorCode.unknown,
+        message: 'Unexpected token response: ${e.message}',
+        statusCode: response.statusCode,
+      ));
+    }
+  }
+
+  /// Fetches STUN/TURN servers with short-lived TURN credentials (`GET /api/ice-servers`).
+  /// Returns an empty list when the endpoint is unavailable (the SDK then keeps its configured servers).
+  Future<List<Map<String, dynamic>>> fetchIceServers({
+    String? userId,
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    try {
+      final uri = _apiUri('/ice-servers').replace(queryParameters: {'user_id': ?userId});
+      final response = await _client.get(uri, headers: defaultHeaders).timeout(timeout);
+      if (response.statusCode != 200) return const [];
+      final json = _tryJson(response.body);
+      final list = json?['iceServers'] ?? json?['ice_servers'];
+      if (list is! List) return const [];
+      return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    } catch (e) {
+      OmniCastLogger.log('[OmniCastApi] ICE server fetch failed: $e');
+      return const [];
+    }
+  }
+
   /// Fetches active live broadcasting rooms from the backend (`GET /rooms` or `GET /api/rooms`).
   Future<List<RoomModel>> getLiveRooms({
     Duration timeout = const Duration(seconds: 10),
@@ -59,9 +144,13 @@ class OmniCastApi {
     final base = baseApiUrl;
     final root = base.replaceAll(RegExp(r'/api$'), '');
 
+    // With a project key + secret use the authenticated, project-scoped listing first. The unauthenticated `/rooms`
+    // only ever shows the server's default project, so it is the fallback (single-project / demo servers).
+    final authenticated = base != root ? '$base/rooms' : '$root/api/rooms';
     final candidateUrls = <String>[
+      if (hasProjectCredentials) authenticated,
       '$root/rooms',
-      if (base != root) '$base/rooms' else '$root/api/rooms',
+      if (!hasProjectCredentials) authenticated,
     ];
 
     Exception? lastError;
