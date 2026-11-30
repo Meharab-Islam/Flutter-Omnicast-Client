@@ -11,6 +11,7 @@ export 'src/auth/omnicast_credentials.dart';
 export 'src/auth/omnicast_auth.dart';
 export 'src/core/omnicast_error.dart';
 export 'src/core/omnicast_ids.dart';
+export 'src/core/omnicast_version.dart';
 export 'src/api/omnicast_api.dart';
 
 // Sub-Module Controllers & Managers
@@ -35,6 +36,7 @@ export 'src/state/room_state.dart';
 export 'src/models/room_models.dart';
 export 'src/models/pk_models.dart';
 export 'src/models/interaction_models.dart';
+export 'src/gifts/gift_models.dart';
 export 'src/models/seat_models.dart';
 export 'src/models/signaling_message.dart';
 

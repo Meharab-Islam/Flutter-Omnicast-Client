@@ -116,7 +116,7 @@ graph TD
 dependencies:
   flutter:
     sdk: flutter
-  omnicast_client: ^0.0.1
+  omnicast_client: ^0.3.0
 ```
 
 ```bash
@@ -139,11 +139,75 @@ flutter pub get
 <uses-permission android:name="android.permission.RECORD_AUDIO" />
 <uses-permission android:name="android.permission.INTERNET" />
 <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+<uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+<!-- Bluetooth headsets (Android 12+ needs BLUETOOTH_CONNECT for audio routing) -->
+<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+```
+
+Requirements: Android `minSdk 23` or newer, iOS 13 or newer. Use `https`/`wss` in production; only a debug build should
+set `android:usesCleartextTraffic="true"`.
+
+### 3. Keep audio alive in the background (optional, per app)
+
+By default the SDK pauses the publisher camera and remote video when the app goes to the background and keeps
+**audio** running. Whether the OS lets audio continue is the app's decision:
+
+* **iOS:** add `UIBackgroundModes` -> `audio` to `Info.plist`.
+```xml
+<key>UIBackgroundModes</key>
+<array><string>audio</string></array>
+```
+* **Android 11+:** the OS silences the microphone of a background app. To keep a host broadcasting audio with the
+  screen off, run a foreground service of type `microphone` (for example with the `flutter_foreground_task`
+  package) while a live session is on, and declare it:
+```xml
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+```
+  A viewer that only listens needs no service for playback on most devices, but also should use one if the app must
+  keep playing for long periods with the screen off.
+* **Audio route (speaker / earpiece / Bluetooth):** the SDK turns the speakerphone on when the first remote audio
+  arrives. Change it later with `Helper.setSpeakerphoneOn(false)` or `Helper.selectAudioOutput(deviceId)` from
+  `flutter_webrtc`.
+
+### 4. Check the server version at startup
+
+```dart
+final compat = await client.checkServerCompatibility();
+if (!compat.canConnect) {
+  // The server no longer serves this SDK's protocol: ask the user to update the app.
+}
 ```
 
 ---
 
 ## 🔑 Initialization & Auth
+
+### Fastest start: three values (like LiveKit's URL + key + secret)
+
+All an app needs is the server address, the API key and the API secret. The SDK fetches its own session tokens and
+TURN servers, connects, and renews tokens when they expire:
+
+```dart
+final client = await OmniCastClient.init(
+  serverUrl: 'live.example.com',   // host url (scheme optional: https/wss by default, ws for localhost and IPs)
+  apiKey: 'YOUR_API_KEY',
+  apiSecret: 'YOUR_API_SECRET',
+  lobbyUserId: 'user-42',          // optional: connect now so rooms can be listed
+);
+
+await client.createRoom(roomId: 'room-1', userId: 'user-42');   // host: camera + mic + publish
+await client.joinRoom(roomId: 'room-1', userId: 'user-77');     // viewer
+```
+
+Where do the values come from? The server prints `API_KEY` / `API_SECRET` on first start, or you read them from its
+`.env` / project settings. Verified against a real server in `test/integration/live_keysecret_test.dart`.
+
+> **Security:** with this setup the secret ships inside the app, so anyone who unpacks it can act as your project.
+> That is fine for development, internal tools and trusted builds. For an app in public stores, use `tokenProvider`
+> (next section) so the secret stays on your backend; it is a one-line change and nothing else in your code moves.
 
 An OmniCast server hosts many **projects** (tenants). Every project has its own API key + secret, its own rooms,
 limits and webhook, and cannot see another project's data. The SDK never signs tokens itself any more: a
@@ -228,6 +292,10 @@ client.onError.listen((e) {
       showSnack('You were removed from this room');
     case OmniCastErrorCode.rateLimited: // chat too fast, API rate limit
       break;
+    case OmniCastErrorCode.nodeFull: // this server node is at its limit; retry (e.retryAfter), the LB picks another
+      showSnack('Busy right now, retrying...');
+    case OmniCastErrorCode.giftNotAllowed: // see "Chat, Gifts": credit gifts from your backend
+      break;
     case OmniCastErrorCode.unauthorized:   // token rejected / expired
     case OmniCastErrorCode.tenantSuspended: // project suspended by the operator
       signOutOrContactSupport();
@@ -239,6 +307,24 @@ client.onError.listen((e) {
 
 When the server refuses a join or publish (`e.isSessionFatal`), the SDK tears down the half-started local session
 (camera, peer connection) so your UI is not left "in a room" that does not exist.
+
+### Network changes (WiFi ⇄ mobile data) and server-full
+
+You do not have to write any reconnect code.
+
+- **Seamless resume.** When the WebSocket drops, the SDK reconnects (1s, 2s, 3s, 5s, 8s, 12s, then every 15s, with jitter) and
+  presents the server's single-use `resume` token. The server keeps your PeerConnection parked for about 20-25
+  seconds, re-attaches it to the new socket, and restarts ICE itself. Video/audio continue and you stay in the
+  room: no `join` again, no flicker of "participant left". Listen to `client.onSessionResumed` if you want to show
+  a "back online" hint, and to `client.state.connectionState` (a `ChangeNotifier`) for the offline state.
+- **Fallback.** If the server could not resume (parked too long, server restarted, room already ended) the SDK
+  rejoins the room automatically, exactly as before.
+- **Server full.** A node at its connection/memory limit answers new connections with `503 node_full`. The SDK reports
+  `OmniCastErrorCode.nodeFull` (`isRetryable`, with `retryAfter`), and automatic reconnects wait at least that long.
+  Behind a load balancer a retry lands on another node.
+- Resumption needs the reconnect to reach the **same server node**; configure sticky routing (by room or user) at
+  your load balancer if you run several nodes. A resume that reaches another node simply falls back to a rejoin.
+- Leaving on purpose (`leaveRoom()` / `dispose()`) never resumes.
 
 ### Listing rooms
 
@@ -392,6 +478,110 @@ class LiveViewerHeader extends StatelessWidget {
 
 ## 🏷️ Custom Dynamic Metadata (VIP Badges, Levels, Frames)
 
+### Realtime profile on join: name, package, coins, entry animation (no extra API calls)
+
+Give the profile once when you join. Everybody already in the room receives it **with** the join event, and people who
+join later receive it in the room snapshot, so nobody has to call your API to draw a viewer.
+
+```dart
+await client.joinRoom(
+  roomId: 'room_101',
+  userId: 'user_777',
+  displayName: 'Rafi',
+  avatarUrl: 'https://cdn.example.com/u/777.png',
+  metadata: {                                   // any JSON you like (max 4096 bytes, 32 keys)
+    'package': 'diamond',
+    'level': 50,
+    'coins': 1200,
+    'entry_effect': {'anim': 'lion', 'duration_ms': 3000},
+  },
+);
+
+// Everybody else: a new person arrived, with everything needed to draw the entry banner.
+client.onParticipantJoined.listen((p) {
+  if (p.userId == myUserId) return;
+  showEntryBanner(
+    name: p.displayName ?? p.userId,
+    avatar: p.avatarUrl,
+    package: p.meta<String>('package'),
+    animation: p.meta<Map<String, dynamic>>('entry_effect'),
+  );
+});
+
+// The people list (already includes metadata, also for people who were there before you):
+ValueListenableBuilder(
+  valueListenable: client.activeViewersList,
+  builder: (_, viewers, __) => ...viewers.map((p) => Text('${p.displayName} · ${p.meta<int>('coins')}')),
+);
+```
+
+`p.meta<T>('key')` returns the value with its type, or `null` when it is missing or of another type.
+
+### Room owner: create the room with a token from your backend, add your own metadata
+
+Creating a room works like joining: the token comes from your backend (or the three-values setup), and the owner adds
+metadata from the app, no other backend call. There are two kinds:
+
+* **Owner profile** (`metadata`, `displayName`, `avatarUrl`): who the host is (package, level, frame...).
+* **Room metadata** (`roomMetadata`): about the room itself (title, cover, tags, theme). Max 2048 bytes. It is also
+  in the room list, so a lobby can draw room cards without another request.
+
+```dart
+await client.createRoom(
+  roomId: 'room_101', userId: 'host_1', token: tokenFromMyBackend,
+  displayName: 'DJ Rafi', avatarUrl: 'https://cdn.example.com/u/1.png',
+  metadata: {'package': 'gold', 'level': 80},                       // owner profile
+  roomMetadata: {'title': 'Friday night', 'cover': 'https://cdn.example.com/c.png', 'tags': ['music']},
+);
+
+// Everybody (viewers, late joiners) reads them without any API call:
+client.hostProfile.value?.meta<String>('package');         // the owner's profile
+client.roomMetadata.value['title'];                        // the room's metadata (ValueNotifier: rebuilds live)
+for (final room in await client.fetchRooms()) { room.metadata['cover']; }   // the lobby list
+
+// The owner changes them live; only the owner may change room metadata, everybody sees it at once.
+client.updateRoomMetadata({'title': 'Saturday', 'tags': null});    // null removes a key
+client.updateMyMetadata({'level': 81});                            // owner profile, same as any user
+```
+
+**Change it live** (new coin balance, level-up, new package). Only you can change your own profile; the room sees it at
+once, and it is kept for people who join later:
+
+```dart
+client.updateMyMetadata({'coins': 90, 'old_key': null}); // merged; null removes a key
+client.onParticipantUpdated.listen((p) => refreshBadge(p.userId, p.metadata));
+```
+
+Limits: at most two updates per second per user, 4096 bytes and 32 keys per profile. Too large throws
+`OmniCastException(invalidMetadata)` before anything is sent.
+
+**No backend needed for metadata.** Same model as LiveKit: your backend (or the three-values setup) only issues the
+join **token**; the profile is passed by the app when it joins, and it works with any token, including one your
+backend made without any metadata:
+
+```dart
+await client.joinRoom(roomId: 'room_101', userId: 'user_777', token: tokenFromMyBackend,
+    displayName: 'Rafi', metadata: {'package': 'diamond', 'coins': 1200});
+```
+
+**Trust (optional):** what the app declares is a *claim*; a modified app could claim anything, so use it for display
+(entry banner, badges), not for decisions. If a value must be guaranteed (VIP status, a paid package), have the
+token issuer sign it: `trustedMetadata`, or `metadata` in the token request. Signed keys cannot be changed or removed
+by the user. This is opt-in; skip it if you do not need it.
+
+```dart
+tokenProvider: (req) async => backend.issueToken(req)  // backend may add 'metadata' => [...] to the token request
+```
+```php
+Http::withHeaders([...])->post(config('omnicast.url').'/api/auth/token', [
+    'user_id'  => (string) $user->id, 'room_id' => $roomId, 'role' => 'viewer',
+    'metadata' => ['package' => $user->package],   // optional, signed
+]);
+```
+A coin balance shown only as a label can be sent with `updateMyMetadata`; if money depends on it, do not trust
+the displayed value on the server side.
+
+
 The SFU engine and SDK support custom arbitrary JSON metadata on joining or publishing. This allows you to attach gamer levels, VIP statuses, animated avatar frames, or entrance effects.
 
 ### 1. Send Metadata When Joining as a Viewer
@@ -523,6 +713,38 @@ client.media.enableDynacast(true);
 // When app returns to foreground -> Resumes camera track seamlessly
 ```
 
+### Performance & data usage (production notes)
+
+What the SDK already does for you, with no code on your side:
+
+| Area | Behaviour |
+|---|---|
+| Background | Remote video is switched off (audio keeps playing), speaking-indicator polling stops, publisher camera pauses. All restored on resume, with one keyframe request. |
+| Polling | Room snapshot sync runs every 15 s while the socket is up (4 s only while it is down), is skipped in the background and never overlaps. The lobby refresh (`startWatchingRooms`) also skips the background and never stacks requests. |
+| Keyframes | `requestKeyframe` is rate limited to one per 1.5 s (merged, not dropped). Each request makes the host encode a keyframe for the whole room. |
+| Viewport | `OmniCastNativeViewportTracker` now sends one debounced `set_viewport`, not one message per tile per scroll tick. |
+| Speaking indicator | Polls `getStats` every 300 ms (was 200), never two at once, and only rebuilds the UI when a rounded level changes. |
+| Bitrate | The publisher respects `VideoParameters.maxBitrate` and `frameRate` (for example `presetQVGA240p` really caps at 200 kbps). Screen share defaults to 15 fps. |
+| Reconnect | Backoff 1, 2, 3, 5, 8, 12, then 15 s (with jitter); ICE restarts run one at a time. |
+| Logging | Silent in release. Forward errors to your crash reporter with `OmniCastLogger.onLog`. |
+
+Options worth setting:
+
+```dart
+// Publishers running hot? H264 uses the hardware encoder (VP8 is software). Test on your target devices.
+OmniCastClient.init(..., mediaConfig: const GlobalMediaConfig(preferredVideoCodec: 'H264'));
+
+// Low-data / low-heat publishing
+await client.media.setVideoParameters(VideoParameters.presetQVGA240p);
+
+// Keep SDK errors in production
+OmniCastLogger.onLog = (level, message) => myCrashReporter.log('[$level] $message');
+```
+
+Note: when a co-host tile scrolls off screen (`OmniCastNativeViewportTracker`), the server stops sending that
+co-host's **video** to this viewer and resumes it on a fresh keyframe when the tile returns. Audio, the host's video and
+viewers that never report a viewport are unchanged. Needs a server with viewport gating (`docs/SESSION_HANDOFF.md`).
+
 ---
 
 ## 🎤 Multi-Guest Stage & Co-Hosting
@@ -549,17 +771,71 @@ client.seats.pinToMainStage('cohost_user_99');
 
 ### 1. Send Chat & Virtual Gifts
 ```dart
-// Send chat
 client.interaction.sendChat('Hello everyone! Amazing stream ❤️');
-
-// Send gift
-client.interaction.sendGift(
-  giftId: 'super_rocket',
-  giftName: 'Super Rocket 🚀',
-  amount: 5,
-  coinValue: 100,
-);
 ```
+
+**Gifts are money, so your backend is in charge.** The app only *asks*; your backend deducts the coins and tells the
+OmniCast server (`POST /api/gift`, see `../docs/LARAVEL_INTEGRATION.md` for a complete Laravel example), and the server shows
+the gift to everybody in the room (both rooms during a PK battle). Tell the SDK how to reach your backend **once**:
+
+```dart
+final client = await OmniCastClient.init(
+  config: OmniCastConfig.fromServer(
+    serverUrl: 'https://live.example.com',
+    tokenProvider: myTokenProvider,
+    // Called whenever the user sends a gift (from the built-in sheet or from your own UI).
+    giftHandler: (GiftRequest r) async {
+      // r.transactionId  your idempotency key: send it to your backend; retrying with it never double-charges
+      // r.giftId, r.giftName, r.coinPrice, r.amount, r.totalCoins
+      // r.targetUserId   the host who receives it (in a PK battle: the one the user picked)
+      final res = await myApi.post('/live/gift', r.toJson());
+      if (res.ok) return const GiftResult.ok();
+      return GiftResult.failed(res.message ?? 'Could not send the gift', retryable: res.status >= 500);
+    },
+  ),
+);
+// or later, e.g. after login:  client.giftHandler = (r) async { ... };
+```
+
+The SDK takes care of the rest: a double tap sends once, a slow backend times out (15 s) as a *retryable* failure,
+an exception becomes a failure instead of crashing, and every attempt is reported on `client.onGiftOutcome`.
+
+**Use the built-in sheet, restyle it, or build your own UI:**
+
+```dart
+// 1. built in, with your gift list
+OmniCastGiftingBottomSheet.show(context, client: client, gifts: myCatalog);
+
+// 2. same sheet, your look and words (every part is replaceable; all arguments are optional)
+OmniCastGiftingBottomSheet.show(
+  context,
+  client: client,
+  gifts: myCatalog, // VirtualGiftItem(id, name, emoji, coinPrice, iconUrl, soundUrl, animationUrl, metadata)
+  theme: const OmniCastGiftSheetTheme(backgroundColor: Colors.black, accentColor: Colors.purple),
+  labels: const OmniCastGiftSheetLabels(title: 'উপহার পাঠান', send: '{price} কয়েন পাঠান'),
+  itemBuilder: (context, gift, selected, select) => MyGiftTile(gift, selected, onTap: select),
+  sendButtonBuilder: (context, s) => MySendButton(label: s.label, loading: s.sending, onTap: s.onSend),
+  // also: headerBuilder, targetBuilder (who gets it in a PK battle), errorBuilder, showBalance, closeOnSuccess,
+  //       onResult(GiftOutcome), onGiftSent
+);
+
+// 3. your own UI, no sheet at all
+final outcome = await client.submitGift(
+  giftId: 'rose', giftName: 'Rose', coinPrice: 5, amount: 3,
+  targetUserId: 'host-B', // optional: the other host in a PK battle
+);
+if (!outcome.success) {
+  showError(outcome.result.message);            // your backend's message
+  if (outcome.result.retryable) {
+    await client.retryGift(outcome.request);    // SAME transaction id: the user is never charged twice
+  }
+}
+// disable your button while  client.isSendingGift.value  is true  (it is a ValueListenable<bool>)
+```
+
+If you set no `giftHandler`, gifts go over the WebSocket, which the server only accepts in development
+(`GIFT_WS_MODE=trust`); otherwise it answers `gift_forbidden` (`client.onGiftRejected`). The old
+`onSendGift` callback still works, but `giftHandler` is typed, awaited and reports failures.
 
 ### 2. Gift Banner Overlay Widget (`GiftOverlayManager`)
 Wrap your live stream in `GiftOverlayManager`. When gifts arrive, animated sliding banners with combo counters (`x5`) slide in and auto-dismiss after 3 seconds:
@@ -577,21 +853,81 @@ GiftOverlayManager(
 
 ---
 
+## 🎨 Make it yours: what you can customize
+
+Everything is **headless first**: all state is exposed as streams and `ValueNotifier`s, and every ready-made widget is
+optional. Use as much or as little as you like.
+
+| You want to... | Use |
+|---|---|
+| Send gifts through **your backend** | `OmniCastConfig.giftHandler` / `client.giftHandler` (see "Chat, Gifts") |
+| Restyle or rebuild the gift sheet | `OmniCastGiftingBottomSheet` arguments `theme`, `labels`, `itemBuilder`, `sendButtonBuilder`, `targetBuilder`, `headerBuilder`, `errorBuilder` |
+| Use your own gift UI | `client.submitGift`, `client.retryGift`, `client.onGiftOutcome`, `client.isSendingGift` |
+| Redraw chat lines (or only the gifts) | `OmniCastLiveChat(eventBuilder: (context, LiveChatEvent e) => ... or null for the default)`, `joinedText`, `leftText` |
+| Draw gift banners yourself | listen to `client.onGift` (`GiftEvent`: sender, gift, coins, `targetUserId`, host total) |
+| Build your own chat | `client.onChat`, `client.state.chatHistory`, `client.interaction.sendChat` |
+| Build your own PK screen | `client.onPKStarted / onPKScoreUpdated / onPKEnded`, `client.state.pkState`, `client.state.activePK`, video via `client.streamManager` |
+| Show your own error messages | `client.onError` (typed `OmniCastErrorCode`s), `client.onGiftRejected` |
+| Know what the connection is doing | `client.state.connectionState`, `client.onSessionResumed` |
+| Draw the lists / stage / seats | `OmniCastLiveRoomsBuilder`, `OmniCastStageBuilder`, `OmniCastStageGrid(emptySeatBuilder: ...)` |
+
+Your backend receives the business events as webhooks (`GiftSent`, `PKStarted`, `PKEnded`, `RoomStarted`, ...) so your
+ledger, leaderboards and notifications never depend on the app being open.
+
+---
+
 ## ⚔️ Host vs Host PK Battle System
 
 Connect two hosts from different rooms into a unified split-screen battle with real-time score tracking:
 
+### What a battle looks like to your users
+1. **Host A challenges** a live room: `client.sendPKRequest(targetRoomId: ...)`. If the other room is not live or is
+   already battling, A gets a typed error on `client.onError` (`pkTargetNotFound` / `pkUnavailable`).
+2. **Host B receives** `client.onPKRequested` (a `PKRequest`) and answers with `client.acceptPK(request)` or
+   `client.rejectPK(request)`. A declined challenge arrives at Host A on `client.onPKRejected`.
+3. **On accept the battle starts in both rooms** (`client.onPKStarted`, written from the receiving room's point of
+   view: `hostScore` = my room). A's video **and audio** appear in B's room and B's in A's room, for the hosts *and*
+   for every viewer; both hosts keep being sent normally. Opponent media arrives as `pk-<hostId>` streams: use
+   `OmniCastPKBattleView`, or `client.streamManager` with `opponentUserId` for your own layout.
+4. **Everybody can gift either host.** Your gift sheet sends the coins through *your backend* (`onSendGift` receives
+   the receiving host, see "Gifts"). The server credits that host's room, updates both score bars
+   (`client.onPKScoreUpdated`) and every viewer in both rooms gets the gift banner (`client.onGift`, with
+   `targetUserId` = receiving host).
+5. **Comments are shared** while the battle runs: viewers of both rooms read each other's comments in their normal
+   chat (`client.onChat` / `client.state.chatHistory`). Messages already shown stay after the battle; new ones stay in
+   their own room again.
+6. **A viewer who enters mid-battle** sees the battle immediately: both hosts, the score, and `client.state.activePK`
+   is set (the server sends the battle with the room state).
+7. **Either host ends it** with `client.endPK()`, or it ends when a room closes. Both rooms get `client.onPKEnded`,
+   the opponent's video is removed and the rooms are independent again.
+
+Your backend receives `PKStarted`, `GiftSent` (with the battle id and receiving host) and `PKEnded` (final scores and
+winner) as webhooks, see `docs/PK_BATTLE.md` in the server repository.
+
+The opponent's **room id** is what identifies them. If you only pass `targetHostId` it is used as the room id, which is
+right when your app names a host's room after the host.
+
+Not provided by the server yet: a battle countdown (`onPKTimerTick`) and a punishment phase. `durationSeconds` is
+informational, so keep the clock in your app and call `client.endPK()` when time is up.
+
 ### 1. Challenge & Accept PK
 ```dart
-// Host A: Challenge Host B in another room
-client.pk.sendPKRequest(
-  targetRoomId: 'room_opponent_202',
-  targetHostId: 'host_opponent_99',
-  durationSeconds: 300, // 5 minute battle
-);
+// Host A: challenge the host of another LIVE room
+client.sendPKRequest(targetRoomId: 'room_opponent_202', targetHostId: 'host_opponent_99');
 
-// Host B: Accept challenge
-client.pk.acceptPKRequest('pk_battle_id');
+// Host B: a challenge arrives; show a dialog, then answer it
+client.onPKRequested.listen((request) {
+  // request.fromRoomId / request.fromHostId identify the challenger
+  if (userTappedAccept) {
+    client.acceptPK(request);   // the server starts the battle in both rooms
+  } else {
+    client.rejectPK(request);   // the challenger gets client.onPKRejected
+  }
+});
+
+client.onPKStarted.listen((battle) => showSplitScreen(battle));
+client.onPKEnded.listen((_) => hideSplitScreen());
+client.endPK(); // either host
 ```
 
 ### 2. Render Split-Screen PK View (`OmniCastPKBattleView`)

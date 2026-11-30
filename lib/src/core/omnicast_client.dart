@@ -9,6 +9,7 @@ import '../interaction/interaction_manager.dart';
 import '../media/media_controller.dart';
 import '../media/media_stream_manager.dart';
 import '../media/global_media_config.dart';
+import '../gifts/gift_models.dart';
 import '../models/interaction_models.dart';
 import '../models/pk_models.dart';
 import '../models/room_models.dart';
@@ -21,9 +22,11 @@ import '../signaling/signaling_client.dart';
 import '../state/room_state.dart';
 import '../webrtc/webrtc_manager.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import '../utils/app_lifecycle.dart';
 import '../utils/omnicast_logger.dart';
 import 'omnicast_config.dart';
 import 'omnicast_ids.dart';
+import 'omnicast_version.dart';
 
 /// The central production SDK Facade for OmniCast Live & WebRTC SFU engine.
 ///
@@ -67,6 +70,9 @@ class OmniCastClient {
   final ValueNotifier<List<RoomModel>> _liveRoomsNotifier =
       ValueNotifier<List<RoomModel>>([]);
   Timer? _roomsWatchTimer;
+  bool _roomsUpdateInFlight = false;
+  bool _iceRestartInFlight = false;
+  DateTime? _lastIceRestartAt;
 
   /// Real-time live rooms notifier for UI builders and reactive listeners.
   ValueNotifier<List<RoomModel>> get liveRoomsNotifier => _liveRoomsNotifier;
@@ -111,11 +117,14 @@ class OmniCastClient {
     required MediaStreamManager mediaStreamManager,
     required WebRTCManager webRTCManager,
     required RoomState roomState,
-  })  : _mediaStreamManager = mediaStreamManager,
-        _signalingClient = signalingClient,
-        _webRTCManager = webRTCManager,
-        _roomState = roomState {
+  }) : _mediaStreamManager = mediaStreamManager,
+       _signalingClient = signalingClient,
+       _webRTCManager = webRTCManager,
+       _roomState = roomState {
     instance = this;
+    if (mediaConfig.preferredVideoCodec.toUpperCase() != 'VP8') {
+      _webRTCManager.preferredVideoCodec = mediaConfig.preferredVideoCodec;
+    }
     _initSubManagers();
     _bindInternalEventListeners();
   }
@@ -128,13 +137,13 @@ class OmniCastClient {
     WebRTCManager? webRTCManager,
     RoomState? roomState,
   }) => OmniCastClient.custom(
-        config: config,
-        mediaConfig: mediaConfig,
-        signalingClient: signalingClient,
-        mediaStreamManager: mediaStreamManager,
-        webRTCManager: webRTCManager,
-        roomState: roomState,
-      );
+    config: config,
+    mediaConfig: mediaConfig,
+    signalingClient: signalingClient,
+    mediaStreamManager: mediaStreamManager,
+    webRTCManager: webRTCManager,
+    roomState: roomState,
+  );
 
   /// Master toggle for console logs across the SDK (WebRTC, signaling, media).
   static bool get enableLogging => OmniCastLogger.enableLogging;
@@ -223,12 +232,17 @@ class OmniCastClient {
         // The server only accepts authenticated sockets. Without an explicit token, get a lobby token (no room) when
         // a user id is known, so the app can list rooms before joining one.
         var lobbyToken = token;
-        if ((lobbyToken == null || lobbyToken.isEmpty) && lobbyUserId != null && client._auth.canIssueTokens) {
+        if ((lobbyToken == null || lobbyToken.isEmpty) &&
+            lobbyUserId != null &&
+            client._auth.canIssueTokens) {
           OmniCastIds.checkUserId(lobbyUserId);
-          final creds = await client._auth.resolve(OmniCastTokenRequest(userId: lobbyUserId, role: 'viewer'));
+          final creds = await client._auth.resolve(
+            OmniCastTokenRequest(userId: lobbyUserId, role: 'viewer'),
+          );
           lobbyToken = creds.token;
           final ice = creds.iceServers;
-          if (ice != null && ice.isNotEmpty) client._webRTCManager.updateIceServers(ice);
+          if (ice != null && ice.isNotEmpty)
+            client._webRTCManager.updateIceServers(ice);
         }
         await client._signalingClient.connect(
           wsUrl: config.hostUrl,
@@ -247,7 +261,12 @@ class OmniCastClient {
   void startWatchingRooms({Duration interval = const Duration(seconds: 5)}) {
     stopWatchingRooms();
     updateLiveRooms();
-    _roomsWatchTimer = Timer.periodic(interval, (_) => updateLiveRooms());
+    _roomsWatchTimer = Timer.periodic(interval, (_) {
+      // Nobody sees the lobby while the app is in the background, and a slow response must not stack more requests.
+      if (_roomsUpdateInFlight || isAppInBackground()) return;
+      _roomsUpdateInFlight = true;
+      updateLiveRooms().whenComplete(() => _roomsUpdateInFlight = false);
+    });
   }
 
   /// Stops periodic room list watching.
@@ -297,6 +316,10 @@ class OmniCastClient {
     String? serverUrl,
     RoomOptions options = const RoomOptions(),
     Map<String, dynamic>? metadata,
+    String? displayName,
+    String? avatarUrl,
+    Map<String, dynamic>? trustedMetadata,
+    Map<String, dynamic>? roomMetadata,
   }) => _roomManager.createRoom(
     roomId: roomId,
     userId: userId,
@@ -304,6 +327,10 @@ class OmniCastClient {
     serverUrl: serverUrl,
     options: options,
     metadata: metadata,
+    displayName: displayName,
+    avatarUrl: avatarUrl,
+    trustedMetadata: trustedMetadata,
+    roomMetadata: roomMetadata,
   );
 
   /// Joins an existing broadcasting room as a Viewer.
@@ -314,13 +341,39 @@ class OmniCastClient {
     String? token,
     String? serverUrl,
     Map<String, dynamic>? metadata,
+    String? displayName,
+    String? avatarUrl,
+    Map<String, dynamic>? trustedMetadata,
   }) => _roomManager.joinRoom(
     roomId: roomId,
     userId: userId,
     token: token,
     serverUrl: serverUrl,
     metadata: metadata,
+    displayName: displayName,
+    avatarUrl: avatarUrl,
+    trustedMetadata: trustedMetadata,
   );
+
+  /// Changes your own profile metadata live (coin balance, level, package...) and shows it to everybody in the room.
+  /// See [RoomManager.updateMyMetadata].
+  void updateMyMetadata(Map<String, dynamic> patch) =>
+      _roomManager.updateMyMetadata(patch);
+
+  /// Room-level metadata set by the room's owner (title, cover, tags, theme...). Updates live for everybody.
+  ValueNotifier<Map<String, dynamic>> get roomMetadata =>
+      _roomState.roomMetadataNotifier;
+
+  /// Room owner only: changes the room-level metadata live. [patch] is merged; `null` removes a key (max 2048 bytes).
+  void updateRoomMetadata(Map<String, dynamic> patch) =>
+      _roomManager.updateRoomMetadata(patch);
+
+  /// The room owner's profile: name, avatar and metadata (package, level...). Null until known.
+  ValueNotifier<OmniCastParticipant?> get hostProfile => _roomManager.hostProfile;
+
+  /// Emits whenever somebody in the room changes their profile metadata (including you).
+  Stream<OmniCastParticipant> get onParticipantUpdated =>
+      _roomManager.onParticipantUpdated;
 
   /// Leaves the current room session, tears down peer connections, and stops local media tracks.
   Future<void> leaveRoom() => _roomManager.leaveRoom();
@@ -360,11 +413,13 @@ class OmniCastClient {
       signalingClient: _signalingClient,
       roomState: _roomState,
     );
+    _interactionManager.giftHandler = config.giftHandler;
 
     _pkManager = PKManager(
       signalingClient: _signalingClient,
       webRTCManager: _webRTCManager,
       roomState: _roomState,
+      mediaStreamManager: _mediaStreamManager,
     );
 
     _dataChannelManager = DataChannelManager(
@@ -375,6 +430,11 @@ class OmniCastClient {
 
   // Sub-module Getters
   OmniCastApi get api => _api;
+
+  /// Compares this SDK's protocol with the server's (`GET /health`). Call it once at startup and, when
+  /// [ServerCompatibility.canConnect] is false, ask the user to update the app instead of letting calls fail.
+  Future<ServerCompatibility> checkServerCompatibility() =>
+      _api.checkServerCompatibility();
   RoomManager get room => _roomManager;
   MediaController get media => _mediaController;
   SeatManager get seats => _seatManager;
@@ -504,8 +564,73 @@ class OmniCastClient {
   /// Sends a real-time chat message.
   void sendChat(String text) => _interactionManager.sendChat(text);
 
+  /// Gifts the server refused. With the secure server default (`GIFT_WS_MODE=off`) every gift sent from the app
+  /// over the WebSocket is refused with `gift_forbidden`: deduct the coins in YOUR backend and let it call the
+  /// server's `POST /api/gift` (see README, "Gifts"). The same refusal is also on [onError].
+  Stream<GiftRejection> get onGiftRejected => _signalingClient.onGiftRejected;
+
+  /// Fires when a dropped connection (e.g. WiFi -> mobile data) was resumed on the existing media session.
+  Stream<void> get onSessionResumed => _signalingClient.onSessionResumed;
+
+  /// How gifts are sent: your backend call (see [OmniCastGiftHandler]); null = over the WebSocket (development).
+  /// Set it in [OmniCastConfig.giftHandler] or here at any time (e.g. after your user logs in).
+  OmniCastGiftHandler? get giftHandler => _interactionManager.giftHandler;
+  set giftHandler(OmniCastGiftHandler? handler) => _interactionManager.giftHandler = handler;
+
+  /// Sends a gift the way the app configured it ([giftHandler]) and tells how it went. Never throws. Use it from your
+  /// own gift UI; see [InteractionManager.sendGiftRequest].
+  Future<GiftResult> sendGiftRequest({
+    required String giftId,
+    String giftName = 'Gift',
+    int coinPrice = 0,
+    int amount = 1,
+    String? targetUserId,
+    String? transactionId,
+    VirtualGiftItem? item,
+  }) => _interactionManager.sendGiftRequest(
+    giftId: giftId,
+    giftName: giftName,
+    coinPrice: coinPrice,
+    amount: amount,
+    targetUserId: targetUserId,
+    transactionId: transactionId,
+    item: item,
+  );
+
+  /// [sendGiftRequest] that also returns the [GiftRequest] it was sent as, for [retryGift].
+  Future<GiftOutcome> submitGift({
+    required String giftId,
+    String giftName = 'Gift',
+    int coinPrice = 0,
+    int amount = 1,
+    String? targetUserId,
+    String? transactionId,
+    VirtualGiftItem? item,
+  }) => _interactionManager.submitGift(
+    giftId: giftId,
+    giftName: giftName,
+    coinPrice: coinPrice,
+    amount: amount,
+    targetUserId: targetUserId,
+    transactionId: transactionId,
+    item: item,
+  );
+
+  /// Tries a failed gift again under the same transaction id (never charges twice).
+  Future<GiftResult> retryGift(GiftRequest request) => _interactionManager.retryGift(request);
+
+  /// Every gift attempt made with [sendGiftRequest], with how it ended.
+  Stream<GiftOutcome> get onGiftOutcome => _interactionManager.onGiftOutcome;
+
+  /// True while a gift waits for your backend.
+  ValueListenable<bool> get isSendingGift => _interactionManager.isSendingGiftNotifier;
+
   /// Sends a gift to the host or co-host, with optional [giftSoundUrl] and [giftIconUrl].
-  void sendGift({
+  ///
+  /// Returns the `transaction_id` used. Pass your own [transactionId] (e.g. your order id) so that retrying the same
+  /// purchase can never credit twice; otherwise a random one is generated. Whether the server credits a gift sent
+  /// from the app at all is a server setting: see [onGiftRejected].
+  String sendGift({
     required String giftId,
     required int amount,
     String? targetUserId,
@@ -513,6 +638,7 @@ class OmniCastClient {
     String? giftIconUrl,
     String? giftSoundUrl,
     int coinValue = 0,
+    String? transactionId,
   }) => _interactionManager.sendGift(
     giftId: giftId,
     amount: amount,
@@ -521,6 +647,7 @@ class OmniCastClient {
     giftIconUrl: giftIconUrl,
     giftSoundUrl: giftSoundUrl,
     coinValue: coinValue,
+    transactionId: transactionId,
   );
 
   // PK Battle Facades
@@ -528,6 +655,18 @@ class OmniCastClient {
   Stream<PKScoreUpdate> get onPKScoreUpdated => _pkManager.onPKScoreUpdated;
   Stream<PKTimerTick> get onPKTimerTick => _pkManager.onPKTimerTick;
   Stream<String> get onPKEnded => _pkManager.onPKEnded;
+
+  /// A challenge from another host. Answer with [acceptPK] or [rejectPK].
+  Stream<PKRequest> get onPKRequested => _pkManager.onPKRequestReceived;
+
+  /// The host you challenged declined.
+  Stream<PKRequest> get onPKRejected => _pkManager.onPKRejected;
+
+  /// Accepts a received challenge; both rooms then receive [onPKStarted].
+  void acceptPK(PKRequest request) => _pkManager.acceptPK(request);
+
+  /// Declines a received challenge.
+  void rejectPK(PKRequest request) => _pkManager.rejectPK(request);
 
   /// Sends a PK challenge request to another host.
   void sendPKRequest({
@@ -559,7 +698,9 @@ class OmniCastClient {
 
   /// Starts sharing the device display screen (Dual Video Track: Camera + Screen).
   Future<bool> startScreenShare({bool captureAudio = false}) async {
-    final stream = await _mediaStreamManager.startScreenShare(captureAudio: captureAudio);
+    final stream = await _mediaStreamManager.startScreenShare(
+      captureAudio: captureAudio,
+    );
     if (stream == null) return false;
 
     final videoTracks = stream.getVideoTracks();
@@ -651,6 +792,38 @@ class OmniCastClient {
     Duration timeout = const Duration(seconds: 5),
   }) => _api.getRoom(roomId, timeout: timeout);
 
+  /// Fallback after a reconnect that the server could not resume: re-enters the room with an ICE-restart offer.
+  Future<void> _rejoinAfterReconnect() async {
+    if (!_roomState.isInRoom) return;
+    OmniCastLogger.log(
+      '[OmniCastClient] Network restored & Signaling reconnected! Restoring session & triggering ICE restart for room: ${_roomState.roomId}',
+    );
+    try {
+      final restartOffer = await _webRTCManager.createIceRestartOffer();
+      final eventName = _roomState.isHost
+          ? SignalingEvents.createRoom
+          : SignalingEvents.joinRoom;
+      _signalingClient.send(
+        SignalingMessage(
+          event: eventName,
+          roomId: _roomState.roomId!,
+          userId: _roomState.userId!,
+          payload: {
+            'token': _signalingClient.token,
+            'sdp': restartOffer.sdp,
+            'type': restartOffer.type,
+            'reconnect': true,
+            'ice_restart': true,
+          },
+        ),
+      );
+    } catch (e) {
+      OmniCastLogger.error(
+        '[OmniCastClient] Auto-reconnect session recovery error: $e',
+      );
+    }
+  }
+
   /// Binds internal signaling and WebRTC event subscriptions.
   void _bindInternalEventListeners() {
     // 1. WebRTC Local ICE Candidates -> Signaling Server
@@ -675,82 +848,100 @@ class OmniCastClient {
 
     // 1.1 WebRTC ICE Disconnection Auto-Recovery & Seamless Network Handoff (1-2s trigger)
     _webRTCManager.onIceRestartNeeded = () async {
-      if (_roomState.isInRoom) {
-        if (_signalingClient.isConnected) {
-          OmniCastLogger.log(
-            '[OmniCastClient] Requesting seamless ICE Restart from SFU...',
+      final rId = _roomState.roomId;
+      final uId = _roomState.userId;
+      if (!_roomState.isInRoom || rId == null || uId == null) return;
+      if (_signalingClient.isResuming) {
+        // The server is about to send the restart offer for the resumed session; a second offer from us would collide.
+        OmniCastLogger.log(
+          '[OmniCastClient] ICE restart deferred: the server is resuming this session.',
+        );
+        return;
+      }
+      if (!_signalingClient.isConnected) {
+        OmniCastLogger.log(
+          '[OmniCastClient] ICE Restart needed but signaling is disconnected; auto-reconnect will recover session upon reconnection.',
+        );
+        return;
+      }
+      // ICE "disconnected" and "failed" are reported by two callbacks and can repeat while the network flaps; one
+      // restart at a time, and not more often than every 3 s, or the restart offers collide and the connection never
+      // settles (and each one costs a full SDP exchange).
+      final now = DateTime.now();
+      final last = _lastIceRestartAt;
+      if (_iceRestartInFlight ||
+          (last != null &&
+              now.difference(last) < const Duration(seconds: 3))) {
+        return;
+      }
+      _iceRestartInFlight = true;
+      _lastIceRestartAt = now;
+      try {
+        OmniCastLogger.log(
+          '[OmniCastClient] Requesting seamless ICE Restart from SFU...',
+        );
+        try {
+          final restartOffer = await _webRTCManager.createIceRestartOffer();
+          if (_isDisposed || !_roomState.isInRoom) return;
+          final eventName = _roomState.isHost
+              ? SignalingEvents.createRoom
+              : SignalingEvents.joinRoom;
+          _signalingClient.send(
+            SignalingMessage(
+              event: eventName,
+              roomId: rId,
+              userId: uId,
+              payload: {
+                'token': _signalingClient.token,
+                'sdp': restartOffer.sdp,
+                'type': restartOffer.type,
+                'ice_restart': true,
+                'reconnect': true,
+              },
+            ),
           );
-          try {
-            final restartOffer = await _webRTCManager.createIceRestartOffer();
-            final eventName = _roomState.isHost
-                ? SignalingEvents.createRoom
-                : SignalingEvents.joinRoom;
-            _signalingClient.send(
-              SignalingMessage(
-                event: eventName,
-                roomId: _roomState.roomId!,
-                userId: _roomState.userId!,
-                payload: {
-                  'token': _signalingClient.token,
-                  'sdp': restartOffer.sdp,
-                  'type': restartOffer.type,
-                  'ice_restart': true,
-                  'reconnect': true,
-                },
-              ),
-            );
-          } catch (e) {
-            OmniCastLogger.error(
-              '[OmniCastClient] Fallback to ice_restart_request: $e',
-            );
-            _signalingClient.send(
-              SignalingMessage(
-                event: 'ice_restart_request',
-                roomId: _roomState.roomId!,
-                userId: _roomState.userId!,
-              ),
-            );
-          }
-        } else {
-          OmniCastLogger.log(
-            '[OmniCastClient] ICE Restart needed but signaling is disconnected; auto-reconnect will recover session upon reconnection.',
+        } catch (e) {
+          OmniCastLogger.error(
+            '[OmniCastClient] Fallback to ice_restart_request: $e',
+          );
+          if (_isDisposed) return;
+          _signalingClient.send(
+            SignalingMessage(
+              event: 'ice_restart_request',
+              roomId: rId,
+              userId: uId,
+            ),
           );
         }
+      } finally {
+        _iceRestartInFlight = false;
       }
     };
 
     // 1.2 Network Restoration & Signaling Auto-Reconnect Session Recovery
     _subscriptions.add(
       _signalingClient.onReconnected.listen((_) async {
-        if (_roomState.isInRoom) {
-          OmniCastLogger.log(
-            '[OmniCastClient] Network restored & Signaling reconnected! Restoring session & triggering ICE restart for room: ${_roomState.roomId}',
+        if (!_roomState.isInRoom) return;
+        if (_signalingClient.resumeAttempted) {
+          // The server may re-attach this socket to the existing PeerConnection and send its own ICE-restart offer
+          // (answered by the normal offer handler below). Only when it cannot do that do we rejoin ourselves.
+          final window = _signalingClient.resumeWindow;
+          final resumed = await _signalingClient.waitForResume(
+            timeout: window > Duration.zero
+                ? window
+                : const Duration(seconds: 4),
           );
-          try {
-            final restartOffer = await _webRTCManager.createIceRestartOffer();
-            final eventName = _roomState.isHost
-                ? SignalingEvents.createRoom
-                : SignalingEvents.joinRoom;
-            _signalingClient.send(
-              SignalingMessage(
-                event: eventName,
-                roomId: _roomState.roomId!,
-                userId: _roomState.userId!,
-                payload: {
-                  'token': _signalingClient.token,
-                  'sdp': restartOffer.sdp,
-                  'type': restartOffer.type,
-                  'reconnect': true,
-                  'ice_restart': true,
-                },
-              ),
+          if (resumed) {
+            OmniCastLogger.log(
+              '[OmniCastClient] Session resumed for room ${_roomState.roomId}; no rejoin needed.',
             );
-          } catch (e) {
-            OmniCastLogger.error(
-              '[OmniCastClient] Auto-reconnect session recovery error: $e',
-            );
+            return;
           }
+          OmniCastLogger.log(
+            '[OmniCastClient] Session could not be resumed; rejoining room ${_roomState.roomId}.',
+          );
         }
+        await _rejoinAfterReconnect();
       }),
     );
 
@@ -776,15 +967,18 @@ class OmniCastClient {
       String? matchedUserId;
       bool isCoHostTrack = false;
 
-      final bool isExplicitCoHost = trackId.startsWith('cohost_') ||
+      final bool isExplicitCoHost =
+          trackId.startsWith('cohost_') ||
           streamId.startsWith('cohost_') ||
           trackId.startsWith('pk-') ||
           streamId.startsWith('pk-') ||
-          (_roomState.activeSeats.any((s) =>
-              s.isOccupied &&
-              s.seatIndex > 0 &&
-              s.userId != null &&
-              (s.userId == streamId || s.userId == trackId)));
+          (_roomState.activeSeats.any(
+            (s) =>
+                s.isOccupied &&
+                s.seatIndex > 0 &&
+                s.userId != null &&
+                (s.userId == streamId || s.userId == trackId),
+          ));
 
       if (trackId.startsWith('cohost_') || streamId.startsWith('cohost_')) {
         isCoHostTrack = true;
@@ -800,19 +994,31 @@ class OmniCastClient {
         }
 
         if (extracted.endsWith('_video')) {
-          extracted = extracted.substring(0, extracted.length - '_video'.length);
+          extracted = extracted.substring(
+            0,
+            extracted.length - '_video'.length,
+          );
         } else if (extracted.endsWith('_audio')) {
-          extracted = extracted.substring(0, extracted.length - '_audio'.length);
+          extracted = extracted.substring(
+            0,
+            extracted.length - '_audio'.length,
+          );
         }
 
         matchedUserId = extracted;
       } else if (trackId.startsWith('pk-') || streamId.startsWith('pk-')) {
         isCoHostTrack = true;
+        // The server names the opponent host's media `pk-<hostId>` (video) and `pk-<hostId>-audio`, both in the
+        // stream `pk-<hostId>`. The user id is what is left after the prefix; ids are sanitized on the wire
+        // (anything but letters, digits, `-`, `_` becomes `_`), so match the real opponent id when it is known.
         var raw = trackId.startsWith('pk-') ? trackId : streamId;
         if (raw.endsWith('-audio')) {
           raw = raw.substring(0, raw.length - '-audio'.length);
         }
-        matchedUserId = raw;
+        matchedUserId = PKManager.opponentUserIdForWireId(
+          raw.substring('pk-'.length),
+          _roomState.activePK?.opponentUserId,
+        );
       } else if (isExplicitCoHost) {
         isCoHostTrack = true;
         matchedUserId = streamId;
@@ -822,14 +1028,25 @@ class OmniCastClient {
       }
 
       // Handle Screen Sharing multi-track streams
-      final isScreenShare = trackId.contains('screen') || streamId.contains('screen');
-      final isMusicAudio = trackId.contains('music') || streamId.contains('music') || trackId.contains('aux');
+      final isScreenShare =
+          trackId.contains('screen') || streamId.contains('screen');
+      final isMusicAudio =
+          trackId.contains('music') ||
+          streamId.contains('music') ||
+          trackId.contains('aux');
 
       if (isScreenShare) {
-        final screenUserId = isCoHostTrack ? (matchedUserId ?? streamId) : (hostId ?? 'host');
-        await _mediaStreamManager.attachRemoteScreenStream(screenUserId, stream);
+        final screenUserId = isCoHostTrack
+            ? (matchedUserId ?? streamId)
+            : (hostId ?? 'host');
+        await _mediaStreamManager.attachRemoteScreenStream(
+          screenUserId,
+          stream,
+        );
         _screenShareStartedController.add(screenUserId);
-        OmniCastLogger.log('[OmniCastClient] Attached remote screen share stream for $screenUserId');
+        OmniCastLogger.log(
+          '[OmniCastClient] Attached remote screen share stream for $screenUserId',
+        );
         _mediaController.requestKeyframe();
         return;
       }
@@ -838,15 +1055,17 @@ class OmniCastClient {
         for (final t in stream.getAudioTracks()) {
           t.enabled = true;
         }
-        OmniCastLogger.log('[OmniCastClient] Received and enabled auxiliary music audio track');
+        OmniCastLogger.log(
+          '[OmniCastClient] Received and enabled auxiliary music audio track',
+        );
       }
 
       if (!isCoHostTrack) {
         // 🚀 Main Host Track: Register aliases upfront and attach once
         final targetHost =
             (hostId != null && hostId.isNotEmpty && hostId != 'local')
-                ? hostId
-                : 'host';
+            ? hostId
+            : 'host';
         if (currentRoomId != null && currentRoomId.isNotEmpty) {
           _mediaStreamManager.registerAlias(currentRoomId, 'host');
           _mediaStreamManager.registerAlias(currentRoomId, targetHost);
@@ -902,7 +1121,9 @@ class OmniCastClient {
           final sUser = seat.userId;
           if (sUser != null && sUser.isNotEmpty) {
             final sNum = RegExp(r'\d+').firstMatch(sUser)?.group(0);
-            if (sUser == coHostUser || sUser == streamId || (coHostNum != null && sNum != null && sNum == coHostNum)) {
+            if (sUser == coHostUser ||
+                sUser == streamId ||
+                (coHostNum != null && sNum != null && sNum == coHostNum)) {
               _mediaStreamManager.registerAlias(sUser, coHostUser);
               _mediaStreamManager.registerAlias(coHostUser, sUser);
               _roomState.addActiveRemoteUser(sUser);
@@ -943,7 +1164,9 @@ class OmniCastClient {
             await _webRTCManager.handleRemoteAnswer(msg.payload);
           }
         } catch (e, stack) {
-          OmniCastLogger.error('[OmniCastClient] Error handling remote answer: $e\n$stack');
+          OmniCastLogger.error(
+            '[OmniCastClient] Error handling remote answer: $e\n$stack',
+          );
         }
       }),
     );
@@ -952,11 +1175,11 @@ class OmniCastClient {
     _subscriptions.add(
       _signalingClient.onOffer.listen((msg) async {
         try {
-          if (_roomState.isInRoom && (msg.payload != null || msg.toJson().isNotEmpty)) {
+          if (_roomState.isInRoom &&
+              (msg.payload != null || msg.toJson().isNotEmpty)) {
             final payloadToUse = msg.payload ?? msg.toJson();
-            final answer = await _webRTCManager.handleRemoteOfferAndCreateAnswer(
-              payloadToUse,
-            );
+            final answer = await _webRTCManager
+                .handleRemoteOfferAndCreateAnswer(payloadToUse);
             _signalingClient.send(
               SignalingMessage(
                 event: SignalingEvents.sdpAnswer,
@@ -967,7 +1190,9 @@ class OmniCastClient {
             );
           }
         } catch (e, stack) {
-          OmniCastLogger.error('[OmniCastClient] Error handling remote offer: $e\n$stack');
+          OmniCastLogger.error(
+            '[OmniCastClient] Error handling remote offer: $e\n$stack',
+          );
         }
       }),
     );
@@ -980,7 +1205,9 @@ class OmniCastClient {
             await _webRTCManager.addRemoteCandidate(msg.payload);
           }
         } catch (e) {
-          OmniCastLogger.error('[OmniCastClient] Error adding remote candidate: $e');
+          OmniCastLogger.error(
+            '[OmniCastClient] Error adding remote candidate: $e',
+          );
         }
       }),
     );

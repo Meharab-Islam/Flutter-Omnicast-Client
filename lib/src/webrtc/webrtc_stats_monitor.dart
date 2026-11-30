@@ -58,6 +58,7 @@ class WebRTCStatsMonitor {
   int _lastBytesReceived = 0;
   int _lastBytesSent = 0;
   DateTime? _lastTimestamp;
+  bool _isPolling = false;
 
   final ValueNotifier<NetworkQualityStats> qualityNotifier =
       ValueNotifier<NetworkQualityStats>(NetworkQualityStats.initial());
@@ -88,8 +89,17 @@ class WebRTCStatsMonitor {
 
   /// Performs a single manual getStats() snapshot and parses inbound/outbound/candidate-pair metrics.
   Future<NetworkQualityStats?> pollStats() async {
-    if (_isDisposed) return null;
+    // A slow getStats() must not pile up more getStats() calls behind it.
+    if (_isDisposed || _isPolling) return null;
+    _isPolling = true;
+    try {
+      return await _pollStatsOnce();
+    } finally {
+      _isPolling = false;
+    }
+  }
 
+  Future<NetworkQualityStats?> _pollStatsOnce() async {
     final pc = await _getPeerConnection();
     if (pc == null) return null;
 

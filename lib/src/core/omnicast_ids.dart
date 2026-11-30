@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'omnicast_error.dart';
 
 /// Client-side validation that mirrors the server's rules, so a bad id fails immediately with a clear error instead
@@ -42,6 +43,44 @@ abstract final class OmniCastIds {
     final problem = userIdProblem(userId);
     if (problem != null) {
       throw OmniCastException(OmniCastError(code: OmniCastErrorCode.invalidUserId, message: problem));
+    }
+  }
+
+  /// Largest profile metadata the server accepts, and the limits it enforces (see the server's `ValidateMetadata`).
+  static const int maxMetadataBytes = 4096;
+  static const int maxMetadataKeys = 32;
+  static const int maxMetadataKeyLength = 64;
+
+  /// Room-level metadata (set by the room owner) is smaller: it is repeated in every room list.
+  static const int maxRoomMetadataBytes = 2048;
+
+  /// Why [metadata] would be refused by the server, or null when it is fine.
+  static String? metadataProblem(Map<String, dynamic>? metadata, {int maxBytes = maxMetadataBytes}) {
+    if (metadata == null || metadata.isEmpty) return null;
+    if (metadata.length > maxMetadataKeys) {
+      return 'metadata has ${metadata.length} keys (max $maxMetadataKeys)';
+    }
+    for (final k in metadata.keys) {
+      if (k.isEmpty || k.length > maxMetadataKeyLength) {
+        return 'metadata key "$k" must be 1-$maxMetadataKeyLength characters';
+      }
+    }
+    final String encoded;
+    try {
+      encoded = jsonEncode(metadata);
+    } catch (e) {
+      return 'metadata is not JSON-encodable: $e';
+    }
+    final bytes = utf8.encode(encoded).length;
+    if (bytes > maxBytes) return 'metadata is $bytes bytes (max $maxBytes)';
+    return null;
+  }
+
+  /// Throws [OmniCastException] (`invalidMetadata`) when the server would refuse [metadata].
+  static void checkMetadata(Map<String, dynamic>? metadata, {int maxBytes = maxMetadataBytes}) {
+    final problem = metadataProblem(metadata, maxBytes: maxBytes);
+    if (problem != null) {
+      throw OmniCastException(OmniCastError(code: OmniCastErrorCode.invalidMetadata, message: problem));
     }
   }
 }

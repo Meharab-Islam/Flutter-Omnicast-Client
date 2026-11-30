@@ -65,26 +65,25 @@ class OmniCastDynamicStage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    // The room state also changes for every chat message, gift and viewer join. The stage only depends on who is on it,
+    // so it rebuilds (and re-lays-out its video tiles) only when the computed slots actually change.
+    return _SelectiveRebuild<_StageModel>(
       listenable: Listenable.merge([
         client.state,
         client.seats.activeSeatsNotifier,
         client.streamManager,
       ]),
-      builder: (context, _) {
-        final slots = _computeStageSlots();
+      select: _selectModel,
+      equals: _StageModel.same,
+      builder: (context, model) {
+        final slots = model.slots;
         final occupiedCount = slots.where((s) => s.isOccupied).length;
-        final localUserId = client.state.userId;
-        final isLocalCoHost =
-            !client.state.isHost &&
-            (client.state.isCoHost ||
-                client.seats.occupiedSeats.any((s) => s.userId == localUserId));
 
         // Fullscreen solo view is ONLY for when there is strictly 1 broadcaster (the Host)
         // AND the local user is NOT a co-host on stage!
         // A co-host must NEVER see solo view - they must see the 2x2 grid with Host in Slot 0
         // and themselves in Slot 1.
-        if (occupiedCount <= 1 && !isLocalCoHost) {
+        if (occupiedCount <= 1 && !model.isLocalCoHost) {
           // 1 Person: Fullscreen Single Broadcaster View
           final singleSlot = slots.firstWhere(
             (s) => s.isOccupied,
@@ -97,6 +96,16 @@ class OmniCastDynamicStage extends StatelessWidget {
         }
       },
     );
+  }
+
+  _StageModel _selectModel() {
+    final slots = _computeStageSlots();
+    final localUserId = client.state.userId;
+    final isLocalCoHost =
+        !client.state.isHost &&
+        (client.state.isCoHost ||
+            client.seats.occupiedSeats.any((s) => s.userId == localUserId));
+    return _StageModel(slots, isLocalCoHost);
   }
 
   String _getUserDisplayName(String userId, {String fallback = 'User'}) {
@@ -800,4 +809,93 @@ class OmniCastDynamicStage extends StatelessWidget {
       );
     }
   }
+}
+
+/// Everything the stage's layout is built from.
+class _StageModel {
+  final List<DynamicStageSlot> slots;
+  final bool isLocalCoHost;
+  const _StageModel(this.slots, this.isLocalCoHost);
+
+  static bool same(_StageModel a, _StageModel b) {
+    if (a.isLocalCoHost != b.isLocalCoHost || a.slots.length != b.slots.length) {
+      return false;
+    }
+    for (var i = 0; i < a.slots.length; i++) {
+      final x = a.slots[i];
+      final y = b.slots[i];
+      if (x.slotIndex != y.slotIndex ||
+          x.isOccupied != y.isOccupied ||
+          x.isMainSeat != y.isMainSeat ||
+          x.userId != y.userId ||
+          x.displayName != y.displayName ||
+          x.avatarUrl != y.avatarUrl ||
+          x.seatIndex != y.seatIndex ||
+          x.isLocal != y.isLocal ||
+          x.isHost != y.isHost ||
+          x.isMuted != y.isMuted ||
+          x.isCameraOff != y.isCameraOff ||
+          !identical(x.renderer, y.renderer)) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+/// Like [ListenableBuilder], but rebuilds only when [select] returns a value that is not [equals] to the previous one.
+class _SelectiveRebuild<T> extends StatefulWidget {
+  final Listenable listenable;
+  final T Function() select;
+  final bool Function(T a, T b) equals;
+  final Widget Function(BuildContext context, T value) builder;
+
+  const _SelectiveRebuild({
+    required this.listenable,
+    required this.select,
+    required this.equals,
+    required this.builder,
+  });
+
+  @override
+  State<_SelectiveRebuild<T>> createState() => _SelectiveRebuildState<T>();
+}
+
+class _SelectiveRebuildState<T> extends State<_SelectiveRebuild<T>> {
+  late T _value;
+
+  @override
+  void initState() {
+    super.initState();
+    _value = widget.select();
+    widget.listenable.addListener(_onChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SelectiveRebuild<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.listenable != widget.listenable) {
+      oldWidget.listenable.removeListener(_onChanged);
+      widget.listenable.addListener(_onChanged);
+    }
+    // The parent rebuilt: pick up whatever it changed (new client, new options).
+    _value = widget.select();
+  }
+
+  @override
+  void dispose() {
+    widget.listenable.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (!mounted) return;
+    final next = widget.select();
+    if (!widget.equals(_value, next)) {
+      setState(() => _value = next);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _value);
 }

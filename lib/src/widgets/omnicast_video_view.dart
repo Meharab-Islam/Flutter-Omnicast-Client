@@ -56,12 +56,15 @@ class _OmniCastVideoViewState extends State<OmniCastVideoView> {
   RTCVideoRenderer? _renderer;
   bool _isMounted = false;
   String? _lastAdaptiveLayer;
+  MediaStream? _lastKeyframeStream;
 
   bool get _effectiveMirror {
     if (widget.mirror != null) return widget.mirror!;
     final isLocal = widget.userId == null || widget.userId == 'local';
     return isLocal; // Local front camera = true, Remote streams = false (never mirrored)
   }
+
+  bool get _isLocal => widget.userId == null || widget.userId == 'local';
 
   @override
   void initState() {
@@ -79,48 +82,80 @@ class _OmniCastVideoViewState extends State<OmniCastVideoView> {
       widget.mediaStreamManager.addListener(_onStreamManagerChanged);
     }
     if (oldWidget.userId != widget.userId) {
+      // A different participant: drop the old renderer and the layer/keyframe bookkeeping that belonged to them, then
+      // look up (or create) the new one.
+      _renderer = null;
+      _lastAdaptiveLayer = null;
+      _lastKeyframeStream = null;
       _onStreamManagerChanged();
+      _initializeLazyRenderer();
     }
   }
 
+  /// The manager notifies for every change anywhere (mute toggles, other participants, screen share...), and many views
+  /// listen at once, so this must be cheap and must only rebuild or talk to the server when this view's own stream or
+  /// renderer actually changed.
   void _onStreamManagerChanged() {
     if (!_isMounted) return;
-    final isLocal = widget.userId == null || widget.userId == 'local';
+    final isLocal = _isLocal;
+    final manager = widget.mediaStreamManager;
     final targetStream = isLocal
-        ? widget.mediaStreamManager.localStream
-        : widget.mediaStreamManager.getRemoteStream(widget.userId);
+        ? manager.localStream
+        : manager.getRemoteStream(widget.userId);
     final targetRenderer = isLocal
-        ? widget.mediaStreamManager.localRenderer
-        : widget.mediaStreamManager.getRenderer(widget.userId);
+        ? manager.localRenderer
+        : manager.getRenderer(widget.userId);
 
-    if (targetRenderer != null && _renderer != targetRenderer) {
+    var changed = false;
+    if (!identical(_renderer, targetRenderer)) {
+      // Also covers the renderer being disposed (participant left): never keep drawing a renderer the manager no
+      // longer owns, that throws "used after dispose" inside the video widget.
       _renderer = targetRenderer;
+      changed = true;
     }
 
-    if (_renderer != null && targetStream != null && _renderer!.srcObject != targetStream) {
-      _renderer!.srcObject = targetStream;
+    final renderer = _renderer;
+    if (renderer != null &&
+        targetStream != null &&
+        !identical(renderer.srcObject, targetStream)) {
+      try {
+        renderer.srcObject = targetStream;
+        changed = true;
+      } catch (_) {
+        // Renderer not initialized yet (allocation failed or still pending): the lazy initializer will retry.
+      }
     }
 
-    if (!isLocal && targetStream != null && targetStream.getVideoTracks().isNotEmpty) {
+    // One keyframe request per newly shown stream, not one per notification (the SFU turns each into a room-wide PLI).
+    if (!isLocal &&
+        targetStream != null &&
+        !identical(_lastKeyframeStream, targetStream) &&
+        targetStream.getVideoTracks().isNotEmpty) {
+      _lastKeyframeStream = targetStream;
       widget.mediaController?.requestKeyframe(targetUserId: widget.userId);
     }
-    if (mounted) {
+
+    if (changed && mounted) {
       setState(() {});
     }
   }
 
   /// Lazy initialization: fetch or initialize renderer from MediaStreamManager without duplicate textures.
   Future<void> _initializeLazyRenderer() async {
+    final requestedUserId = widget.userId;
     try {
-      final isLocal = widget.userId == null || widget.userId == 'local';
+      final isLocal = _isLocal;
       RTCVideoRenderer? renderer;
       if (isLocal) {
         renderer = await widget.mediaStreamManager.initLocalRenderer();
       } else {
-        renderer = await widget.mediaStreamManager.getOrCreateRemoteRenderer(widget.userId!);
+        renderer = await widget.mediaStreamManager.getOrCreateRemoteRenderer(
+          requestedUserId!,
+        );
       }
 
-      if (!_isMounted) return;
+      // The widget was unmounted, or pointed at another participant, while the renderer was being created.
+      if (!_isMounted || widget.userId != requestedUserId) return;
 
       if (mounted) {
         setState(() {
@@ -129,12 +164,15 @@ class _OmniCastVideoViewState extends State<OmniCastVideoView> {
         if (renderer != null) {
           widget.onRendererReady?.call(renderer);
         }
+        _onStreamManagerChanged();
       }
     } catch (e) {
       // Graceful fallback if device has temporarily reached EGL context limits
     }
   }
 
+  /// Picks the simulcast layer that fits this tile and asks the SFU for it, once per change and never from inside
+  /// `build` (sending a message while building is a side effect Flutter may repeat on every rebuild).
   void _checkAdaptiveStreaming(BoxConstraints constraints) {
     if (!widget.enableAdaptiveStreaming ||
         widget.mediaController == null ||
@@ -154,10 +192,15 @@ class _OmniCastVideoViewState extends State<OmniCastVideoView> {
 
     if (_lastAdaptiveLayer != targetLayer) {
       _lastAdaptiveLayer = targetLayer;
-      widget.mediaController!.requestLayerForUser(
-        targetUserId: widget.userId!,
-        layer: targetLayer,
-      );
+      final userId = widget.userId!;
+      final controller = widget.mediaController!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_isMounted || _lastAdaptiveLayer != targetLayer) return;
+        controller.requestLayerForUser(
+          targetUserId: userId,
+          layer: targetLayer,
+        );
+      });
     }
   }
 
@@ -170,29 +213,34 @@ class _OmniCastVideoViewState extends State<OmniCastVideoView> {
 
   @override
   Widget build(BuildContext context) {
-    if (_renderer == null ||
-        _renderer!.srcObject == null ||
-        _renderer!.srcObject!.getVideoTracks().isEmpty) {
+    final renderer = _renderer;
+    if (renderer == null ||
+        renderer.srcObject == null ||
+        renderer.srcObject!.getVideoTracks().isEmpty) {
       return widget.placeholder ?? const SizedBox.shrink();
     }
 
+    // The texture is repainted by the engine on its own: wrapping it in a RepaintBoundary keeps the rest of the screen
+    // (chat, hearts, gift animations) from being repainted with every video frame, and the other way round.
+    final Widget video;
     if (widget.enableAdaptiveStreaming) {
-      return LayoutBuilder(
+      video = LayoutBuilder(
         builder: (context, constraints) {
           _checkAdaptiveStreaming(constraints);
           return RTCVideoView(
-            _renderer!,
+            renderer,
             mirror: _effectiveMirror,
             objectFit: widget.objectFit,
           );
         },
       );
+    } else {
+      video = RTCVideoView(
+        renderer,
+        mirror: _effectiveMirror,
+        objectFit: widget.objectFit,
+      );
     }
-
-    return RTCVideoView(
-      _renderer!,
-      mirror: _effectiveMirror,
-      objectFit: widget.objectFit,
-    );
+    return RepaintBoundary(child: video);
   }
 }

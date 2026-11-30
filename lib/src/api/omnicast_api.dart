@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import '../auth/omnicast_credentials.dart';
 import '../core/omnicast_config.dart';
 import '../core/omnicast_error.dart';
+import '../core/omnicast_version.dart';
 import '../models/room_models.dart';
 import '../utils/omnicast_logger.dart';
 
@@ -251,6 +252,28 @@ class OmniCastApi {
       } catch (_) {}
     }
     return null;
+  }
+
+  /// Reads `GET /health` and compares the server's protocol version with the one this SDK was built for.
+  /// Never throws: an unreachable server or one without versioning yields [ServerCompatibilityStatus.unknown].
+  Future<ServerCompatibility> checkServerCompatibility({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final root = baseApiUrl.replaceAll(RegExp(r'/api$'), '');
+    try {
+      final response = await _client
+          .get(Uri.parse('$root/health'), headers: defaultHeaders)
+          .timeout(timeout);
+      // A draining server answers 503 with the same body: it still tells us its version.
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        return ServerCompatibility.evaluate(
+          serverProtocol: (decoded['protocol_version'] as num?)?.toInt(),
+          minSdkProtocol: (decoded['min_sdk_protocol'] as num?)?.toInt(),
+        );
+      }
+    } catch (_) {}
+    return const ServerCompatibility(ServerCompatibilityStatus.unknown);
   }
 
   /// Disposes the underlying HTTP client.

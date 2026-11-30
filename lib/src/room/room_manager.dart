@@ -10,6 +10,7 @@ import '../models/seat_models.dart';
 import '../models/signaling_message.dart';
 import '../signaling/signaling_client.dart';
 import '../state/room_state.dart';
+import '../utils/app_lifecycle.dart';
 import '../utils/omnicast_logger.dart';
 import '../webrtc/webrtc_manager.dart';
 
@@ -36,6 +37,10 @@ class RoomManager {
   );
   final ValueNotifier<List<StageSeat>> activeSeatsNotifier =
       ValueNotifier<List<StageSeat>>(const []);
+  /// The room owner's profile (name, avatar, metadata), or null until it is known. It is not part of
+  /// [activeViewersList], which lists the audience.
+  final ValueNotifier<OmniCastParticipant?> hostProfile =
+      ValueNotifier<OmniCastParticipant?>(null);
   final ValueNotifier<String?> pinnedUserNotifier = ValueNotifier<String?>(
     null,
   );
@@ -88,9 +93,12 @@ class RoomManager {
     required String role,
     String? token,
     Map<String, dynamic>? metadata,
+    Map<String, dynamic>? trustedMetadata,
   }) async {
     OmniCastIds.checkRoomId(roomId);
     OmniCastIds.checkUserId(userId);
+    OmniCastIds.checkMetadata(metadata);
+    OmniCastIds.checkMetadata(trustedMetadata);
     final auth = _auth;
     if (auth == null) return token ?? '';
     final creds = await auth.resolve(
@@ -100,6 +108,7 @@ class RoomManager {
         role: role,
         userName: (metadata?['displayName'] ?? metadata?['user_name'] ?? metadata?['name']) as String?,
         avatarUrl: (metadata?['avatarUrl'] ?? metadata?['avatar']) as String?,
+        metadata: trustedMetadata,
       ),
       explicitToken: token,
     );
@@ -167,6 +176,8 @@ class RoomManager {
   final _participantJoinedController =
       StreamController<OmniCastParticipant>.broadcast();
   final _participantLeftController = StreamController<String>.broadcast();
+  final _participantUpdatedController =
+      StreamController<OmniCastParticipant>.broadcast();
 
   /// Stream emitting when the room is terminated/closed by the host.
   Stream<String> get onRoomClosedByHost => _roomClosedByHostController.stream;
@@ -180,6 +191,11 @@ class RoomManager {
   /// Stream emitting whenever a new participant joins the live broadcast room.
   Stream<OmniCastParticipant> get onParticipantJoined =>
       _participantJoinedController.stream;
+
+  /// Stream emitting the participant (with its new metadata) whenever someone in the room changes their profile
+  /// metadata live: coin balance, level, package... (see [updateMyMetadata]).
+  Stream<OmniCastParticipant> get onParticipantUpdated =>
+      _participantUpdatedController.stream;
 
   /// Stream emitting the userId whenever a participant leaves the live broadcast room.
   Stream<String> get onParticipantLeft => _participantLeftController.stream;
@@ -239,7 +255,38 @@ class RoomManager {
           final effectivePayload = {'user_id': msg.userId, ...payloadMap};
           final participant = OmniCastParticipant.fromJson(effectivePayload);
           if (participant.userId.isNotEmpty) {
+            if (participant.role == UserRole.host ||
+                participant.userId == _roomState.hostUserId) {
+              hostProfile.value = participant;
+            }
             _queueUserJoined(participant);
+          }
+          break;
+
+        // 2b. A participant changed their profile metadata live (coin balance, level, package...)
+        case 'user_metadata_update':
+        case 'metadata_update':
+        case 'metadata_updated':
+          final map = msg.payload is Map
+              ? Map<String, dynamic>.from(msg.payload as Map)
+              : <String, dynamic>{};
+          final who = (map['user_id'] ?? msg.userId).toString();
+          final fullMeta = map['metadata'];
+          if (who.isNotEmpty && fullMeta is Map) {
+            _applyMetadataUpdate(who, Map<String, dynamic>.from(fullMeta));
+          }
+          break;
+
+        // 2c. The room owner changed the room-level metadata (title, cover, tags...)
+        case 'room_metadata_update':
+          final rmap = msg.payload is Map
+              ? Map<String, dynamic>.from(msg.payload as Map)
+              : <String, dynamic>{};
+          final rm = rmap['metadata'];
+          if (rm is Map) {
+            _roomState.roomMetadataNotifier.value = Map<String, dynamic>.unmodifiable(
+              Map<String, dynamic>.from(rm),
+            );
           }
           break;
 
@@ -364,6 +411,89 @@ class RoomManager {
     });
   }
 
+  void _applyMetadataUpdate(String userId, Map<String, dynamic> metadata) {
+    final updated = _roomState.updateParticipantMetadata(userId, metadata);
+    final list = activeViewersList.value;
+    final idx = list.indexWhere((p) => p.userId == userId);
+    OmniCastParticipant? result = updated;
+    if (idx >= 0) {
+      result = list[idx].copyWith(metadata: Map<String, dynamic>.unmodifiable(metadata));
+      final next = List<OmniCastParticipant>.of(list);
+      next[idx] = result;
+      activeViewersList.value = List.unmodifiable(next);
+    }
+    if (result != null) _participantUpdatedController.add(result);
+    final host = hostProfile.value;
+    if (host != null && host.userId == userId) {
+      hostProfile.value = host.copyWith(metadata: Map<String, dynamic>.unmodifiable(metadata));
+    }
+  }
+
+  /// Changes the room-level metadata (title, cover, tags, theme...) that everybody in the room sees. Room owner only.
+  /// [patch] is merged into the current room metadata; a `null` value removes a key. At most 2048 bytes in total.
+  void updateRoomMetadata(Map<String, dynamic> patch) {
+    final roomId = _roomState.roomId;
+    if (roomId == null || !_roomState.isHost) {
+      throw StateError('updateRoomMetadata is for the room owner while the room is live');
+    }
+    final current = Map<String, dynamic>.from(_roomState.roomMetadataNotifier.value);
+    for (final e in patch.entries) {
+      if (e.value == null) {
+        current.remove(e.key);
+      } else {
+        current[e.key] = e.value;
+      }
+    }
+    OmniCastIds.checkMetadata(current, maxBytes: OmniCastIds.maxRoomMetadataBytes);
+    _signalingClient.send(
+      SignalingMessage(
+        event: 'room_metadata_update',
+        roomId: roomId,
+        userId: _roomState.userId ?? '',
+        payload: {'metadata': patch},
+      ),
+    );
+    _roomState.roomMetadataNotifier.value = Map<String, dynamic>.unmodifiable(current);
+  }
+
+  /// Changes your own profile metadata while you are in the room, and shows it to everybody at once: a new coin balance,
+  /// a level-up, a new package. [patch] is merged into the current metadata; a `null` value removes a key. Keys that
+  /// your backend signed into the token (`trustedMetadata`) cannot be changed. Throws
+  /// [OmniCastException] (`invalidMetadata`) when the result would be refused by the server (4096 bytes, 32 keys).
+  ///
+  /// The server allows two changes per second; send the final value, not every intermediate one.
+  void updateMyMetadata(Map<String, dynamic> patch) {
+    final roomId = _roomState.roomId;
+    final userId = _roomState.userId;
+    if (roomId == null || userId == null) {
+      throw StateError('updateMyMetadata needs an active room: call joinRoom or createRoom first');
+    }
+    final current = Map<String, dynamic>.from(
+      _roomState.viewers.cast<OmniCastParticipant?>().firstWhere(
+            (p) => p?.userId == userId,
+            orElse: () => null,
+          )?.metadata ??
+          const {},
+    );
+    for (final e in patch.entries) {
+      if (e.value == null) {
+        current.remove(e.key);
+      } else {
+        current[e.key] = e.value;
+      }
+    }
+    OmniCastIds.checkMetadata(current);
+    _signalingClient.send(
+      SignalingMessage(
+        event: 'user_metadata_update',
+        roomId: roomId,
+        userId: userId,
+        payload: {'metadata': patch},
+      ),
+    );
+    _applyMetadataUpdate(userId, current); // shown at once on this device; the server's echo confirms it
+  }
+
   Future<void> _handleUserKicked(
     String targetUserId,
     SignalingMessage msg,
@@ -442,6 +572,16 @@ class RoomManager {
       activeViewersList.value = List.unmodifiable(parsedList);
     }
 
+    if (viewersRaw is List) {
+      for (final e in viewersRaw.whereType<Map>()) {
+        final p = OmniCastParticipant.fromJson(Map<String, dynamic>.from(e));
+        if (p.role == UserRole.host || (p.userId.isNotEmpty && p.userId == _roomState.hostUserId)) {
+          hostProfile.value = p;
+          break;
+        }
+      }
+    }
+
     final effectiveCount =
         count ??
         (parsedList != null ? parsedList.length : totalViewerCount.value);
@@ -512,8 +652,18 @@ class RoomManager {
     String? serverUrl,
     RoomOptions options = const RoomOptions(),
     Map<String, dynamic>? metadata,
+    String? displayName,
+    String? avatarUrl,
+    Map<String, dynamic>? trustedMetadata,
+    Map<String, dynamic>? roomMetadata,
   }) async {
-    final mergedMetadata = {...?options.metadata, ...?metadata};
+    OmniCastIds.checkMetadata(roomMetadata, maxBytes: OmniCastIds.maxRoomMetadataBytes);
+    final mergedMetadata = {
+      ...?options.metadata,
+      ...?metadata,
+      'displayName': ?displayName,
+      'avatarUrl': ?avatarUrl,
+    };
 
     final effectiveToken = await _resolveToken(
       userId: userId,
@@ -521,6 +671,7 @@ class RoomManager {
       role: 'host',
       token: token,
       metadata: mergedMetadata,
+      trustedMetadata: trustedMetadata,
     );
 
     _roomState.setSession(
@@ -529,6 +680,8 @@ class RoomManager {
       role: UserRole.host,
       roomType: options.roomType,
     );
+    _roomState.roomMetadataNotifier.value =
+        Map<String, dynamic>.unmodifiable(roomMetadata ?? const {});
 
     // Initial Host Participant in Viewers List
     final hostParticipant = OmniCastParticipant(
@@ -601,6 +754,7 @@ class RoomManager {
           'sdp': offer.sdp,
           'type': offer.type,
           'metadata': mergedMetadata.isEmpty ? null : mergedMetadata,
+          if (roomMetadata != null && roomMetadata.isNotEmpty) 'room_metadata': roomMetadata,
         },
       ),
     );
@@ -615,13 +769,23 @@ class RoomManager {
     String? token,
     String? serverUrl,
     Map<String, dynamic>? metadata,
+    String? displayName,
+    String? avatarUrl,
+    Map<String, dynamic>? trustedMetadata,
   }) async {
+    final declared = <String, dynamic>{
+      ...?metadata,
+      'displayName': ?displayName,
+      'avatarUrl': ?avatarUrl,
+    };
+    metadata = declared.isEmpty ? null : declared;
     final effectiveToken = await _resolveToken(
       userId: userId,
       roomId: roomId,
       role: 'viewer',
       token: token,
       metadata: metadata,
+      trustedMetadata: trustedMetadata,
     );
 
     final wsUrl = serverUrl ?? _config?.hostUrl ?? _signalingClient.wsUrl;
@@ -716,20 +880,42 @@ class RoomManager {
     );
   }
 
-  /// Periodically synchronizes room state, active seats, and viewers from backend.
+  /// How often the room snapshot is re-fetched while the WebSocket is healthy. Room changes (joins, leaves, seats, chat,
+  /// gifts) are pushed over the socket as they happen, so this is only a safety net for a missed event.
+  static const Duration roomSyncInterval = Duration(seconds: 15);
+
+  /// How often it is re-fetched while the socket is down, when the REST snapshot is the only source of truth.
+  static const Duration roomSyncFallbackInterval = Duration(seconds: 4);
+
+  /// Safety-net synchronization of room state, active seats, and viewers from the backend.
+  ///
+  /// This used to fire a WebSocket request plus a REST request every 4 s for every participant, which is thousands of
+  /// requests per minute in a big room and a steady drain on battery and mobile data. It now runs every
+  /// [roomSyncInterval] while the socket is connected ([roomSyncFallbackInterval] otherwise), skips the round-trip while
+  /// the app is in the background, and never overlaps itself: the next run is scheduled after the previous one ends.
   void _startRoomStateSync() {
     _roomSyncTimer?.cancel();
-    _roomSyncTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-      if (_roomState.isInRoom) {
-        _syncRoomStateFromApi();
+    _roomSyncTimer = null;
+    _scheduleRoomSync(const Duration(milliseconds: 800));
+  }
+
+  void _scheduleRoomSync(Duration delay) {
+    late final Timer timer;
+    timer = Timer(delay, () async {
+      if (!identical(_roomSyncTimer, timer)) return; // stopped or restarted meanwhile
+      final background = isAppInBackground();
+      if (_roomState.isInRoom && !background) {
+        await _syncRoomStateFromApi();
       }
+      if (!identical(_roomSyncTimer, timer) || !_roomState.isInRoom) return;
+      // Re-check quickly while backgrounded so the state is fresh almost as soon as the app returns.
+      _scheduleRoomSync(
+        background || !_signalingClient.isConnected
+            ? roomSyncFallbackInterval
+            : roomSyncInterval,
+      );
     });
-    // Fast initial sync after 800ms
-    Future.delayed(const Duration(milliseconds: 800), () {
-      if (_roomState.isInRoom) {
-        _syncRoomStateFromApi();
-      }
-    });
+    _roomSyncTimer = timer;
   }
 
   Future<void> _syncRoomStateFromApi() async {
@@ -860,6 +1046,7 @@ class RoomManager {
     _userKickedController.close();
     _participantJoinedController.close();
     _participantLeftController.close();
+    _participantUpdatedController.close();
 
     totalViewerCount.dispose();
     activeViewersList.dispose();

@@ -54,6 +54,9 @@ void main() {
         updatedMuted = isMuted;
       };
 
+      // Host toggles are only mirrored for the room's actual host (a co-host's mute must not flip the host's icon).
+      roomState.setHostId('host_1');
+
       expect(controller.isHostCameraOffNotifier.value, isFalse);
       expect(controller.isHostMicrophoneMutedNotifier.value, isFalse);
 

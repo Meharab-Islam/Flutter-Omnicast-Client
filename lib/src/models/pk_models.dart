@@ -58,7 +58,10 @@ class PKState {
   Duration get remainingTime => Duration(seconds: remainingSeconds);
 
   factory PKState.fromBattleInfo(PKBattleInfo info, {String? currentUserId}) {
-    final isHost = currentUserId == null || currentUserId == info.hostUserId;
+    // `hostScore` is the score of the room this info was written for. Only the opponent host reading a battle that
+    // was written from the challenger's side must swap; viewers (and either host reading their own room's view)
+    // must not, or a viewer would see the other room's score as "mine".
+    final isHost = currentUserId == null || currentUserId != info.opponentUserId;
     return PKState(
       isPKActive:
           info.status == PKStatus.inProgress ||
@@ -151,14 +154,16 @@ class PKBattleInfo {
     final status = switch (statusStr.toLowerCase()) {
       'requested' => PKStatus.requested,
       'matched' => PKStatus.matched,
-      'in_progress' || 'inprogress' => PKStatus.inProgress,
+      // The server reports a running battle as `active`.
+      'in_progress' || 'inprogress' || 'active' => PKStatus.inProgress,
       'punishment' => PKStatus.punishment,
       'ended' => PKStatus.ended,
       _ => PKStatus.idle,
     };
 
     return PKBattleInfo(
-      battleId: json['battle_id'] as String? ?? '',
+      battleId:
+          json['battle_id'] as String? ?? json['session_id'] as String? ?? '',
       hostRoomId: json['host_room_id'] as String? ?? '',
       hostUserId: json['host_user_id'] as String? ?? '',
       opponentRoomId: json['opponent_room_id'] as String? ?? '',
@@ -211,7 +216,8 @@ class PKScoreUpdate {
 
   factory PKScoreUpdate.fromJson(Map<String, dynamic> json) {
     return PKScoreUpdate(
-      battleId: json['battle_id'] as String? ?? '',
+      battleId:
+          json['battle_id'] as String? ?? json['session_id'] as String? ?? '',
       hostScore: (json['host_score'] as num?)?.toInt() ?? 0,
       opponentScore: (json['opponent_score'] as num?)?.toInt() ?? 0,
       lastGiftSenderId: json['last_gift_sender_id'] as String?,
@@ -253,4 +259,38 @@ class PKTimerTick {
     'remaining_seconds': remainingSeconds,
     'is_punishment_phase': isPunishmentPhase,
   };
+}
+
+/// A PK challenge received from another host (event `pk_request`). Answer it with
+/// `client.acceptPK(request)` or `client.rejectPK(request)`.
+class PKRequest {
+  /// Id the battle will have once accepted (also used by `pk_started`, `pk_score_update` and `pk_ended`).
+  final String battleId;
+
+  /// The challenger's room and host.
+  final String fromRoomId;
+  final String fromHostId;
+
+  const PKRequest({
+    required this.battleId,
+    required this.fromRoomId,
+    required this.fromHostId,
+  });
+
+  /// Reads the server's `pk_request` payload. Returns null when it does not name a challenger room.
+  static PKRequest? fromPayload(Object? payload, {String fallbackHostId = ''}) {
+    if (payload is! Map) return null;
+    final room = (payload['from_room_id'] ?? payload['room_a_id'] ?? '')
+        .toString();
+    if (room.isEmpty) return null;
+    return PKRequest(
+      battleId: (payload['battle_id'] ?? '').toString(),
+      fromRoomId: room,
+      fromHostId: (payload['from_host_id'] ?? fallbackHostId).toString(),
+    );
+  }
+
+  @override
+  String toString() =>
+      'PKRequest(from room $fromRoomId, host $fromHostId, battle $battleId)';
 }

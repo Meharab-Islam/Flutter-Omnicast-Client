@@ -1,0 +1,22 @@
+// Messages captured from the real OmniCast server (internal/signaling/pk_contract_test.go scenario: room-A host-A
+// challenges room-B host-B, B accepts, A is gifted 50, A ends the battle). Regenerate them if the server's PK payloads change.
+abstract final class ServerPkFixtures {
+  static const String request =
+      r'''{"action":"pk_request","event":"pk_request","room_id":"room-B","user_id":"host-A","payload":{"battle_id":"room-A_room-B","event":"pk_request","from_host_id":"host-A","from_room_id":"room-A","room_a_id":"room-A"}}''';
+  static const String startedA =
+      r'''{"action":"pk_started","event":"pk_started","room_id":"room-A","payload":{"battle_id":"room-A_room-B","created_at":1796068842,"event":"pk_started","host_1":"host-A","host_1_score":0,"host_2":"host-B","host_2_score":0,"host_room_id":"room-A","host_score":0,"host_user_id":"host-A","opponent_room_id":"room-B","opponent_score":0,"opponent_user_id":"host-B","room_1":"room-A","room_2":"room-B","room_a_id":"room-A","room_a_score":0,"room_b_id":"room-B","room_b_score":0,"score_1":0,"score_2":0,"session_id":"room-A_room-B","status":"active"}}''';
+  static const String startedB =
+      r'''{"action":"pk_started","event":"pk_started","room_id":"room-B","payload":{"battle_id":"room-A_room-B","created_at":1796068842,"event":"pk_started","host_1":"host-A","host_1_score":0,"host_2":"host-B","host_2_score":0,"host_room_id":"room-B","host_score":0,"host_user_id":"host-B","opponent_room_id":"room-A","opponent_score":0,"opponent_user_id":"host-A","room_1":"room-A","room_2":"room-B","room_a_id":"room-A","room_a_score":0,"room_b_id":"room-B","room_b_score":0,"score_1":0,"score_2":0,"session_id":"room-A_room-B","status":"active"}}''';
+  static const String scoreB =
+      r'''{"action":"pk_score_update","event":"pk_score_update","room_id":"room-B","payload":{"battle_id":"room-A_room-B","event":"pk_score_update","host_1":"host-A","host_1_score":50,"host_2":"host-B","host_2_score":0,"host_room_id":"room-B","host_score":0,"host_user_id":"host-B","opponent_room_id":"room-A","opponent_score":50,"opponent_user_id":"host-A","room_1":"room-A","room_2":"room-B","room_a_id":"room-A","room_a_score":50,"room_b_id":"room-B","room_b_score":0,"score_1":50,"score_2":0,"session_id":"room-A_room-B"}}''';
+  static const String endedB =
+      r'''{"action":"pk_ended","event":"pk_ended","room_id":"room-B","payload":{"battle_id":"room-A_room-B","event":"pk_ended","room_1":"room-A","room_2":"room-B","session_id":"room-A_room-B","status":"ended"}}''';
+  static const String chatInB =
+      r'''{"action":"chat","event":"chat","room_id":"room-B","user_id":"viewer-A","role":"viewer","payload":{"id":"viewer-A_1","sender_id":"viewer-A","sender_name":"Anna","text":"hello both rooms","timestamp":"2026-12-01T10:00:00Z"}}''';
+  static const String giftInB =
+      r'''{"action":"gift_processed","event":"gift_processed","room_id":"room-B","user_id":"viewer-A","payload":{"battle_id":"room-A_room-B","coins":50,"event":"gift_processed","from_room_id":"room-A","gift_id":"rose","host_id":"host-B","new_score":50,"points_added":50,"room_id":"room-B","sender":"viewer-A","sender_id":"viewer-A","sender_name":"viewer-A","target_host_id":"host-B"}}''';
+  static const String lateJoinSyncA =
+      r'''{"action":"room_info_sync","event":"room_info_sync","room_id":"room-A","user_id":"late","payload":{"room_id":"room-A","room_name":"room-A","room_type":"video","host_id":"host-A","main_seat_id":"host-A","total_viewers":1,"viewers_list":["viewer-A"],"host_score":0,"active_seats":{"0":"host-A"},"media_states":{},"participants":[{"user_id":"viewer-A","display_name":"viewer-A","role":"viewer","joined_at":"2026-11-30T20:23:45.045176Z"}],"pk_state":{"is_active":true,"session_id":"room-A_room-B","opponent_id":"host-B","opponent_room_id":"room-B","host_score":0,"opponent_score":0},"created_at":"2026-11-30T20:23:45.044923Z"}}''';
+  static const String afterEndSyncA =
+      r'''{"action":"room_info_sync","event":"room_info_sync","room_id":"room-A","user_id":"late","payload":{"room_id":"room-A","room_name":"room-A","room_type":"video","host_id":"host-A","main_seat_id":"host-A","total_viewers":1,"viewers_list":["viewer-A"],"host_score":0,"active_seats":{"0":"host-A"},"media_states":{},"participants":[{"user_id":"viewer-A","display_name":"viewer-A","role":"viewer","joined_at":"2026-11-30T20:23:45.045176Z"}],"created_at":"2026-11-30T20:23:45.044923Z"}}''';
+}

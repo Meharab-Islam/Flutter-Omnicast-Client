@@ -114,7 +114,11 @@ class OmniCastParticipant {
     this.metadata = const {},
   });
 
-  factory OmniCastParticipant.fromJson(Map<String, dynamic> json) {
+  factory OmniCastParticipant.fromJson(Map<String, dynamic> raw) {
+    // The server announces a join as {user_id, display_name, ..., participant: {full profile incl. metadata}}.
+    // The nested profile is the complete one, so it wins over the summary fields around it.
+    final nested = raw['participant'];
+    final json = nested is Map ? {...raw, ...Map<String, dynamic>.from(nested)} : raw;
     final roleStr = json['role'] as String? ?? 'viewer';
     final role = switch (roleStr.toLowerCase()) {
       'host' => UserRole.host,
@@ -167,6 +171,17 @@ class OmniCastParticipant {
           : DateTime.now(),
       metadata: meta,
     );
+  }
+
+  /// Reads one custom metadata value with its type, or null when it is missing or of another type:
+  /// `p.meta<int>('coins')`, `p.meta<String>('package')`, `p.meta<Map<String, dynamic>>('entry_effect')`.
+  T? meta<T>(String key) {
+    final v = metadata[key];
+    if (v is T) return v;
+    if (T == double && v is int) return v.toDouble() as T;
+    if (T == int && v is double && v == v.roundToDouble()) return v.toInt() as T;
+    if (v is Map && <Map<String, dynamic>>[] is List<T>) return Map<String, dynamic>.from(v) as T;
+    return null;
   }
 
   Map<String, dynamic> toJson() => {

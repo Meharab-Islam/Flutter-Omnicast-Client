@@ -20,6 +20,15 @@ class MediaStreamManager with ChangeNotifier {
   final Map<String, MediaStream> _remoteScreenStreams = {};
   final Map<String, String> _aliases = {};
 
+  /// Renderers that are still being initialized, so two callers asking for the same user at the same moment share one
+  /// renderer instead of each allocating a GPU texture (the loser of that race used to leak).
+  final Map<String, Future<RTCVideoRenderer?>> _pendingRemoteRenderers = {};
+  final Map<String, Future<RTCVideoRenderer?>> _pendingRemoteScreenRenderers = {};
+
+  static final RegExp _digits = RegExp(r'\d+');
+
+  bool _remoteVideoSuspended = false;
+
   VideoParameters _currentParameters = VideoParameters.presetSmooth480p;
   bool _isAudioMuted = false;
   bool _isVideoMuted = false;
@@ -122,7 +131,13 @@ class MediaStreamManager with ChangeNotifier {
   }
 
   /// Starts capturing device display screen and optional system audio.
-  Future<MediaStream?> startScreenShare({bool captureAudio = false}) async {
+  ///
+  /// [frameRate] defaults to 15 fps: screen content is mostly static, and 30 fps roughly doubles capture, encode and
+  /// upload cost (heat and data) for no visible gain.
+  Future<MediaStream?> startScreenShare({
+    bool captureAudio = false,
+    int frameRate = 15,
+  }) async {
     if (_isDisposed) {
       throw StateError('Cannot start screen share on disposed MediaStreamManager');
     }
@@ -136,8 +151,9 @@ class MediaStreamManager with ChangeNotifier {
           'mandatory': {
             'minWidth': '1280',
             'minHeight': '720',
-            'minFrameRate': '30',
+            'minFrameRate': '$frameRate',
           },
+          'frameRate': frameRate,
           'facingMode': 'user',
           'optional': [],
         }
@@ -392,43 +408,90 @@ class MediaStreamManager with ChangeNotifier {
     }
   }
 
+  /// Creates and initializes one renderer for [key], or joins the creation that is already running for it.
+  /// Returns null when the platform could not allocate one (for example the EGL context limit was reached).
+  Future<RTCVideoRenderer?> _createRendererOnce(
+    Map<String, Future<RTCVideoRenderer?>> pending,
+    String key,
+    String label,
+  ) {
+    final running = pending[key];
+    if (running != null) return running;
+    final future = () async {
+      final renderer = RTCVideoRenderer();
+      try {
+        await renderer.initialize();
+        return renderer;
+      } catch (e) {
+        OmniCastLogger.warn(
+          '[MediaStreamManager] Failed to initialize RTCVideoRenderer for $label: $e',
+        );
+        try {
+          await renderer.dispose();
+        } catch (_) {}
+        return null;
+      }
+    }();
+    pending[key] = future;
+    return future.whenComplete(() => pending.remove(key));
+  }
+
+  void _safeSetSrc(RTCVideoRenderer renderer, MediaStream? stream) {
+    try {
+      renderer.srcObject = stream;
+    } catch (e) {
+      OmniCastLogger.warn('[MediaStreamManager] Could not attach stream: $e');
+    }
+  }
+
   /// Retrieves or creates and initializes an [RTCVideoRenderer] for a given [userId].
   Future<RTCVideoRenderer> getOrCreateRemoteRenderer(String userId) async {
     final resolvedId = _aliases[userId] ?? userId;
-    if (_remoteRenderers.containsKey(resolvedId)) {
-      final r = _remoteRenderers[resolvedId]!;
+    final cached = _remoteRenderers[resolvedId] ?? _remoteRenderers[userId];
+    if (cached != null) {
       final stream = getRemoteStream(userId);
-      if (stream != null && r.srcObject != stream) {
-        r.srcObject = stream;
+      if (stream != null && cached.srcObject != stream) {
+        _safeSetSrc(cached, stream);
       }
-      return r;
-    }
-    if (_remoteRenderers.containsKey(userId)) {
-      final r = _remoteRenderers[userId]!;
-      final stream = getRemoteStream(userId);
-      if (stream != null && r.srcObject != stream) {
-        r.srcObject = stream;
-      }
-      return r;
+      return cached;
     }
 
-    final renderer = RTCVideoRenderer();
-    try {
-      await renderer.initialize();
-    } catch (e) {
-      OmniCastLogger.warn(
-        '[MediaStreamManager] Failed to initialize RTCVideoRenderer for $userId: $e',
-      );
+    final created = await _createRendererOnce(
+      _pendingRemoteRenderers,
+      resolvedId,
+      userId,
+    );
+
+    // Someone else registered a renderer while we were waiting, or the manager was disposed: use theirs.
+    final existing = _remoteRenderers[resolvedId] ?? _remoteRenderers[userId];
+    if (existing != null) {
+      if (created != null && !identical(created, existing)) {
+        try {
+          await created.dispose();
+        } catch (_) {}
+      }
+      return existing;
     }
-    _remoteRenderers[resolvedId] = renderer;
-    _remoteRenderers[userId] = renderer;
+    if (created == null) {
+      // Allocation failed: hand back an unregistered, uninitialized renderer (it renders nothing) so callers keep a
+      // non-null contract, and let the next call retry instead of caching the failure forever.
+      return RTCVideoRenderer();
+    }
+    if (_isDisposed) {
+      try {
+        await created.dispose();
+      } catch (_) {}
+      return created;
+    }
+
+    _remoteRenderers[resolvedId] = created;
+    _remoteRenderers[userId] = created;
 
     final stream = getRemoteStream(userId);
     if (stream != null) {
-      renderer.srcObject = stream;
+      _safeSetSrc(created, stream);
     }
-
-    return renderer;
+    return created;
   }
 
   /// Attaches a remote [MediaStream] to storage and notifies listening UI components.
@@ -475,10 +538,10 @@ class MediaStreamManager with ChangeNotifier {
       }
     }
 
-    // Explicitly guarantee all tracks in effectiveStream are enabled
+    // Explicitly guarantee all tracks in effectiveStream are enabled (video stays off while the app is suspended)
     for (final t in effectiveStream.getTracks()) {
       try {
-        t.enabled = true;
+        t.enabled = t.kind == 'video' ? !_remoteVideoSuspended : true;
       } catch (_) {}
     }
 
@@ -497,20 +560,25 @@ class MediaStreamManager with ChangeNotifier {
     final primaryKey = resolvedId ?? userId;
     var primaryRenderer = _remoteRenderers[primaryKey] ?? _remoteRenderers[userId];
     if (primaryRenderer == null) {
-      final newRenderer = RTCVideoRenderer();
-      try {
-        await newRenderer.initialize();
-        newRenderer.srcObject = effectiveStream;
+      final newRenderer = await _createRendererOnce(
+        _pendingRemoteRenderers,
+        primaryKey,
+        primaryKey,
+      );
+      // A concurrent getOrCreateRemoteRenderer may have registered one while we awaited: never replace it.
+      primaryRenderer = _remoteRenderers[primaryKey] ?? _remoteRenderers[userId];
+      if (primaryRenderer == null && newRenderer != null && !_isDisposed) {
         _remoteRenderers[primaryKey] = newRenderer;
         _remoteRenderers[userId] = newRenderer;
         primaryRenderer = newRenderer;
-      } catch (e) {
-        OmniCastLogger.warn(
-          '[MediaStreamManager] Failed to auto-initialize renderer for $primaryKey: $e',
-        );
+      } else if (newRenderer != null && !identical(newRenderer, primaryRenderer)) {
+        try {
+          await newRenderer.dispose();
+        } catch (_) {}
       }
+      if (primaryRenderer != null) _safeSetSrc(primaryRenderer, effectiveStream);
     } else {
-      primaryRenderer.srcObject = effectiveStream;
+      _safeSetSrc(primaryRenderer, effectiveStream);
     }
 
     // Link all matching keys / aliases to this renderer and stream
@@ -524,7 +592,7 @@ class MediaStreamManager with ChangeNotifier {
       if (r == null && primaryRenderer != null) {
         _remoteRenderers[k] = primaryRenderer;
       } else if (r != null) {
-        r.srcObject = effectiveStream;
+        _safeSetSrc(r, effectiveStream);
       }
     }
 
@@ -536,18 +604,34 @@ class MediaStreamManager with ChangeNotifier {
   Future<void> removeRemoteRenderer(String userId) async {
     final resolvedId = _aliases[userId] ?? userId;
     final stream = _remoteStreams.remove(resolvedId) ?? _remoteStreams.remove(userId);
-    if (stream != null) {
-      for (final track in stream.getTracks()) {
-        await track.stop();
-      }
-      await stream.dispose();
-    }
-
     final renderer = _remoteRenderers.remove(resolvedId) ?? _remoteRenderers.remove(userId);
     if (renderer != null) {
-      renderer.srcObject = null;
-      await renderer.dispose();
-      _remoteRenderers.removeWhere((k, v) => v == renderer);
+      _remoteRenderers.removeWhere((k, v) => identical(v, renderer));
+    }
+    _remoteStreams.removeWhere((k, v) => identical(v, stream));
+
+    // Tell mounted video views first, so they stop drawing this renderer before its texture goes away.
+    if (stream != null || renderer != null) notifyListeners();
+
+    if (renderer != null) {
+      try {
+        renderer.srcObject = null;
+      } catch (_) {}
+    }
+    if (stream != null) {
+      for (final track in stream.getTracks()) {
+        try {
+          await track.stop();
+        } catch (_) {}
+      }
+      try {
+        await stream.dispose();
+      } catch (_) {}
+    }
+    if (renderer != null) {
+      try {
+        await renderer.dispose();
+      } catch (_) {}
     }
     notifyListeners();
   }
@@ -596,10 +680,10 @@ class MediaStreamManager with ChangeNotifier {
     }
 
     // 4. Exact numeric ID match (e.g., 'user_3319' matches '3319' or '3319_name')
-    final numMatch = RegExp(r'\d+').firstMatch(userId)?.group(0);
+    final numMatch = _digits.firstMatch(userId)?.group(0);
     if (numMatch != null && numMatch.isNotEmpty) {
       for (final entry in _remoteStreams.entries) {
-        final entryNum = RegExp(r'\d+').firstMatch(entry.key)?.group(0);
+        final entryNum = _digits.firstMatch(entry.key)?.group(0);
         if (entryNum == numMatch) {
           addCandidate(entry.value);
         }
@@ -672,7 +756,7 @@ class MediaStreamManager with ChangeNotifier {
         return entry.value;
       }
     }
-    final numMatch = RegExp(r'\d+').firstMatch(userId)?.group(0);
+    final numMatch = _digits.firstMatch(userId)?.group(0);
     if (numMatch != null && numMatch.isNotEmpty) {
       for (final entry in _remoteRenderers.entries) {
         if (entry.key.contains(numMatch) ||
@@ -713,7 +797,7 @@ class MediaStreamManager with ChangeNotifier {
     }
 
     final renderer = await getOrCreateRemoteScreenRenderer(userId);
-    renderer.srcObject = stream;
+    _safeSetSrc(renderer, stream);
 
     notifyListeners();
     return renderer;
@@ -747,26 +831,37 @@ class MediaStreamManager with ChangeNotifier {
   /// Retrieves or creates and initializes an [RTCVideoRenderer] for screen sharing of a given [userId].
   Future<RTCVideoRenderer> getOrCreateRemoteScreenRenderer(String userId) async {
     final resolvedId = _aliases[userId] ?? userId;
-    if (_remoteScreenRenderers.containsKey(resolvedId)) {
-      return _remoteScreenRenderers[resolvedId]!;
+    final cached = _remoteScreenRenderers[resolvedId];
+    if (cached != null) return cached;
+
+    final created = await _createRendererOnce(
+      _pendingRemoteScreenRenderers,
+      resolvedId,
+      'screen $userId',
+    );
+    final existing = _remoteScreenRenderers[resolvedId];
+    if (existing != null) {
+      if (created != null && !identical(created, existing)) {
+        try {
+          await created.dispose();
+        } catch (_) {}
+      }
+      return existing;
+    }
+    if (created == null) return RTCVideoRenderer();
+    if (_isDisposed) {
+      try {
+        await created.dispose();
+      } catch (_) {}
+      return created;
     }
 
-    final renderer = RTCVideoRenderer();
-    try {
-      await renderer.initialize();
-    } catch (e) {
-      OmniCastLogger.warn(
-        '[MediaStreamManager] Failed to initialize RTCVideoRenderer for screen $userId: $e',
-      );
-    }
-    _remoteScreenRenderers[resolvedId] = renderer;
-
+    _remoteScreenRenderers[resolvedId] = created;
     final stream = _remoteScreenStreams[resolvedId] ?? _remoteScreenStreams[userId];
     if (stream != null) {
-      renderer.srcObject = stream;
+      _safeSetSrc(created, stream);
     }
-
-    return renderer;
+    return created;
   }
 
   /// Returns the remote screen share [MediaStream] for a given [userId].
@@ -815,6 +910,26 @@ class MediaStreamManager with ChangeNotifier {
       return _remoteScreenRenderers.values.first;
     }
     return null;
+  }
+
+  /// Whether remote video is currently switched off by [setRemoteVideoSuspended].
+  bool get isRemoteVideoSuspended => _remoteVideoSuspended;
+
+  /// Switches every remote video track off (or back on). While suspended the video renderers stop drawing and the GPU
+  /// is released from the work, which is what an app in the background needs. Audio is never touched, so a viewer keeps
+  /// hearing the room. New remote tracks that arrive while suspended start switched off.
+  void setRemoteVideoSuspended(bool suspended) {
+    if (_isDisposed || _remoteVideoSuspended == suspended) return;
+    _remoteVideoSuspended = suspended;
+    final seen = <MediaStream>{};
+    for (final stream in [..._remoteStreams.values, ..._remoteScreenStreams.values]) {
+      if (!seen.add(stream)) continue;
+      for (final track in stream.getVideoTracks()) {
+        try {
+          track.enabled = !suspended;
+        } catch (_) {}
+      }
+    }
   }
 
   /// Stops all tracks in the local media stream and clears the local renderer source.

@@ -25,6 +25,7 @@ class RoomState extends ChangeNotifier {
   final List<StageSeat> _activeSeats = [];
   final Set<String> _activeRemoteUserIds = {};
   final List<ChatMessage> _chatHistory = [];
+  final Set<String> _chatKeys = <String>{};
   final List<GiftEvent> _recentGifts = [];
   final List<SeatRequest> _pendingSeatRequests = [];
   final List<CoHostInvite> _pendingInvites = [];
@@ -46,6 +47,10 @@ class RoomState extends ChangeNotifier {
   );
   final ValueNotifier<Map<String, bool>> speakingUsersNotifier =
       ValueNotifier<Map<String, bool>>({});
+
+  /// Room-level metadata set by the room's owner (title, cover, tags, theme...). Updates live.
+  final ValueNotifier<Map<String, dynamic>> roomMetadataNotifier =
+      ValueNotifier<Map<String, dynamic>>(const {});
 
   // Getters
   bool get isDisposed => _isDisposed;
@@ -172,6 +177,10 @@ class RoomState extends ChangeNotifier {
   /// Synchronizes full room info on join or late-join (`room_info_sync`).
   void syncRoomInfo(Map<String, dynamic> data) {
     if (_isDisposed) return;
+    final rm = data['room_metadata'];
+    if (rm is Map) {
+      roomMetadataNotifier.value = Map<String, dynamic>.unmodifiable(Map<String, dynamic>.from(rm));
+    }
     _roomId = data['room_id'] as String? ?? _roomId;
     _hostId = data['host_id'] as String? ?? _hostId;
     final typeStr = data['room_type'] as String?;
@@ -335,8 +344,9 @@ class RoomState extends ChangeNotifier {
       if (_activePK != null && _activePK!.opponentUserId.isNotEmpty) {
         _activeRemoteUserIds.add(_activePK!.opponentUserId);
       }
-    } else if (data['active_pk'] == null && _activePK != null) {
-      _activePK = null;
+    } else {
+      // The server reports a running battle as `pk_state` (absent when the room is not battling).
+      _syncPKFromRoomInfo(data['pk_state']);
     }
 
     notifyListeners();
@@ -369,6 +379,18 @@ class RoomState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Replaces the metadata of a participant already known (a live profile change). Returns the updated participant,
+  /// or null when the user is not in the list.
+  OmniCastParticipant? updateParticipantMetadata(String userId, Map<String, dynamic> metadata) {
+    if (_isDisposed) return null;
+    final idx = _viewers.indexWhere((p) => p.userId == userId);
+    if (idx < 0) return null;
+    final updated = _viewers[idx].copyWith(metadata: Map<String, dynamic>.unmodifiable(metadata));
+    _viewers[idx] = updated;
+    notifyListeners();
+    return updated;
+  }
+
   /// Atomically removes a participant (e.g. user_left) and decrements viewer count.
   void removeParticipant(String userId) {
     if (_isDisposed) return;
@@ -382,6 +404,15 @@ class RoomState extends ChangeNotifier {
   /// Adds a new chat message to history (capped to last 200 items).
   void addChatMessage(ChatMessage message) {
     if (_isDisposed) return;
+    // The server echoes a comment to everybody in the room, including its sender (who already added it locally), and
+    // during a PK battle to the opponent's room as well: one comment is shown once.
+    final key = '${message.senderId}|${message.id}';
+    if (message.id.isNotEmpty && !_chatKeys.add(key)) return;
+    if (_chatKeys.length > 400) {
+      _chatKeys
+        ..clear()
+        ..addAll(_chatHistory.where((m) => m.id.isNotEmpty).map((m) => '${m.senderId}|${m.id}'));
+    }
     _chatHistory.add(message);
     if (_chatHistory.length > 200) {
       _chatHistory.removeRange(0, _chatHistory.length - 200);
@@ -670,6 +701,29 @@ class RoomState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Applies the server's `pk_state` of a `room_info_sync` (late join / reconnect): start the battle the room is in, or
+  /// end the one the client still shows if the room is no longer battling.
+  void _syncPKFromRoomInfo(Object? raw) {
+    final battling = raw is Map && raw['is_active'] == true;
+    if (!battling) {
+      if (_activePK != null) endPKBattle();
+      return;
+    }
+    final pk = Map<String, dynamic>.from(raw);
+    final previous = _activePK;
+    updatePKBattle(PKBattleInfo(
+      battleId: pk['session_id']?.toString() ?? previous?.battleId ?? '',
+      hostRoomId: _roomId ?? '',
+      hostUserId: _hostId ?? '',
+      opponentRoomId: pk['opponent_room_id']?.toString() ?? '',
+      opponentUserId: pk['opponent_id']?.toString() ?? '',
+      status: PKStatus.inProgress,
+      hostScore: (pk['host_score'] as num?)?.toInt() ?? 0,
+      opponentScore: (pk['opponent_score'] as num?)?.toInt() ?? 0,
+      startedAt: previous?.startedAt ?? DateTime.now(),
+    ));
+  }
+
   /// Ends the active PK battle.
   void endPKBattle() {
     if (_isDisposed) return;
@@ -710,6 +764,7 @@ class RoomState extends ChangeNotifier {
     roomModeNotifier.value = RoomMode.solo;
     pkScoreNotifier.value = const PkScore();
     speakingUsersNotifier.value = {};
+    roomMetadataNotifier.value = const {};
     _speakingUsers.clear();
     _viewersCount = 0;
     _hostCoinBalance = 0;
@@ -742,6 +797,7 @@ class RoomState extends ChangeNotifier {
     roomModeNotifier.dispose();
     pkScoreNotifier.dispose();
     speakingUsersNotifier.dispose();
+    roomMetadataNotifier.dispose();
     super.dispose();
   }
 }

@@ -100,12 +100,16 @@ class GiftEvent {
       senderId:
           json['sender_id'] as String? ?? json['user_id'] as String? ?? '',
       senderName: json['sender_name'] as String? ?? 'Anonymous',
-      targetUserId: json['target_user_id'] as String?,
+      targetUserId: json['target_user_id'] as String? ??
+          json['target_host_id'] as String? ??
+          json['host_id'] as String?,
       amount: (json['amount'] as num?)?.toInt() ?? 1,
-      coinValue: (json['coin_value'] as num?)?.toInt() ?? 0,
+      // The server's own broadcast carries the credited total as `coins`; app-built events use `coin_value`.
+      coinValue: (json['coin_value'] as num?)?.toInt() ?? (json['coins'] as num?)?.toInt() ?? 0,
       hostTotalCoins:
           (json['host_total_coins'] as num?)?.toInt() ??
           (json['host_coin_balance'] as num?)?.toInt() ??
+          (json['new_score'] as num?)?.toInt() ??
           0,
       timestamp: json['timestamp'] != null
           ? DateTime.tryParse(json['timestamp'].toString()) ?? DateTime.now()
@@ -128,6 +132,25 @@ class GiftEvent {
     'host_total_coins': hostTotalCoins,
     'timestamp': timestamp.toIso8601String(),
   };
+}
+
+/// Why the server did not apply a gift sent over the WebSocket (event `gift_rejected`).
+class GiftRejection {
+  /// Server code: `gift_forbidden`, `invalid_gift`, `room_not_found`, `gift_unavailable` or `gift_error`.
+  final String code;
+  final String message;
+  final String roomId;
+
+  const GiftRejection({required this.code, required this.message, required this.roomId});
+
+  factory GiftRejection.fromJson(Map<String, dynamic> json, {String roomId = ''}) => GiftRejection(
+    code: json['code']?.toString() ?? 'gift_error',
+    message: json['message']?.toString() ?? 'gift rejected',
+    roomId: (json['room_id'] ?? roomId).toString(),
+  );
+
+  @override
+  String toString() => 'GiftRejection($code: $message)';
 }
 
 /// Coin balance update event for the user or host.

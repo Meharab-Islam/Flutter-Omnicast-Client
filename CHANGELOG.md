@@ -1,3 +1,113 @@
+## 0.3.0
+
+**Profile metadata (name, package, coins, entry effect)**
+* `joinRoom` / `createRoom`: `displayName`, `avatarUrl`, `metadata` and `trustedMetadata` (signed into the token by the
+  server; users cannot change those keys).
+* `OmniCastParticipant.meta<T>(key)`. The join event of the real server nests the profile in `participant`; the SDK
+  now reads it (metadata of people who joined used to be lost when the server's own join event replaced yours).
+* Room owner: `createRoom(roomMetadata: ...)` (also `media.startAsHost`), `client.roomMetadata`, `client.updateRoomMetadata(patch)`
+  (owner only), `client.hostProfile`; room lists carry `metadata`. Server: `room_metadata` at creation, `room_metadata_update`
+  (owner only, 2048 bytes, 2/s), included in room snapshots and `/rooms`.
+* New: `client.updateMyMetadata(patch)`, `client.onParticipantUpdated`, `OmniCastErrorCode.invalidMetadata`.
+* Server: `user_metadata_update` is validated (4096 bytes, 32 keys), rate limited (2/s), stored in the room so late
+  joiners see current values, and broadcast with the full metadata. `POST /api/auth/token` accepts `metadata`.
+
+Compatibility: the server now reports `protocol_version` and `min_sdk_protocol` in `GET /health`, and
+`OmniCastClient.checkServerCompatibility()` compares them with `OmniCastVersion.protocol` (1). A pair is compatible
+when `min_sdk_protocol <= SDK protocol`. Breaking wire changes bump the protocol and raise `min_sdk_protocol` only after
+the old SDKs are retired.
+
+* `OmniCastDynamicStage` rebuilds only when who is on stage (or their mute/camera/renderer state) changes, not for
+  every chat message, gift or viewer join.
+
+
+Performance, battery and data-usage hardening.
+
+* Keyframe requests are rate limited (a burst used to make the host encode a keyframe per request); video views ask
+  once per newly attached stream instead of on every manager notification.
+* Room sync polling: 15 s while connected (was a WebSocket + REST request every 4 s), paused in the background,
+  never overlapping. Lobby refresh skips the background and never stacks requests.
+* `AudioLevelDetector`: 300 ms default, single in-flight `getStats`, publishes only on rounded changes,
+  `suspend()` / `resume()`. `WebRTCStatsMonitor` also single in-flight.
+* Background: remote video is switched off and restored on resume (`MediaStreamManager.setRemoteVideoSuspended`).
+* `setRemoteTrackVisibility` now sends one debounced `set_viewport` (the event the server implements) instead of
+  `track_pause` / `track_resume`, which the server did not handle.
+* Crash/leak fixes: concurrent renderer creation no longer leaks a texture; concurrent `initializePeerConnection`
+  calls share one connection; `OmniCastVideoView` stops drawing a disposed renderer and follows `userId` changes;
+  `onTrack` errors are contained; ICE restart no longer dereferences a room that was left meanwhile and runs one at a
+  time.
+* Publisher honours `VideoParameters.maxBitrate` / `frameRate`; screen share defaults to 15 fps.
+* New: `GlobalMediaConfig.preferredVideoCodec` (`'H264'` for hardware encoding), `OmniCastLogger.onLog`; warnings and
+  errors are silent in release builds.
+* Reconnect backoff grows to 15 s.
+
+## 0.2.0
+
+Compatibility release for the hardened OmniCast server (session resumption, per-node limits, secure gifts).
+
+**Fixed**
+* `sendGift` never reached the server's gift handler: it used the event `gift_processed`, which the server does not
+  route. It now sends `gift`, with `coins` (amount x coinValue, instead of the item count), `target_host_id` and a
+  `transaction_id`.
+* `SignalingClient.handleRawMessage` returned before the message was processed.
+* Reconnect delays now carry +-20% jitter so a node restart does not make every client return in the same instant.
+
+**Customizing gifts and UI**
+* `OmniCastConfig.giftHandler` / `client.giftHandler`: ONE typed place where your backend sends gifts
+  (`GiftRequest` -> `GiftResult`). `client.sendGiftRequest` / `submitGift` / `retryGift`, `client.onGiftOutcome`,
+  `client.isSendingGift`. Double taps are sent once, slow backends time out as retryable, exceptions never escape, and
+  a retry reuses the transaction id (idempotent end to end).
+* `OmniCastGiftingBottomSheet` rewritten for customization: `theme`, `labels` (translate every text), and builders for
+  items, header, PK target selector, send button and error; loading and error states with Retry; works with the
+  handler. `VirtualGiftItem` gained `iconUrl`, `soundUrl`, `animationUrl`, `metadata`. `onSendGift` still works
+  (deprecated).
+* `OmniCastLiveChat`: typed `eventBuilder` (`LiveChatEvent`; null = default look), `joinedText`/`leftText`, and its
+  stream subscriptions are cancelled on dispose (they leaked before).
+
+**PK battles (server contract)**
+* The SDK and the server disagreed on the PK field names, so a battle could not start from the SDK: the challenge and
+  the accept named the opponent in fields the server never read, and `pk_started` / `pk_score_update` were parsed
+  into empty ids and 0:0 scores. Both now speak the server's contract, verified with messages captured from the real
+  server (`test/pk_server_contract_test.dart`) and with a live check.
+* New: `onPKRequested` (typed `PKRequest`), `acceptPK(request)`, `rejectPK(request)`, `onPKRejected`.
+* New errors `pkTargetNotFound` and `pkUnavailable`: a challenge to a room that is not live, or a room that is already
+  battling, now reports instead of being dropped silently.
+* **The full PK scenario now works end to end** (server and SDK verified together): both hosts are visible and
+  audible in both rooms; a viewer who joins mid-battle sees the battle (`RoomState` reads the server's `pk_state`);
+  comments of both rooms are shown (once) and stay after the battle; gifts for either host update both score bars
+  and show the gift banner in both rooms (`GiftEvent.targetUserId` = receiving host).
+* Opponent media arrives as `pk-<hostId>` streams and is mapped to the real opponent user id; the opponent's renderer
+  is released when the battle ends.
+* Viewers see **their own room's** score as `myScore` (it was swapped for viewers before).
+* Chat: a comment echoed back by the server, or delivered twice, is shown once; ids are unique per sender.
+* `OmniCastGiftingBottomSheet`: `onSendGift` now gets `targetUserId` (the receiving host in a battle) first.
+* Removed the `subscribe_cross_room` message: the server injects the opponent's tracks itself.
+* `acceptPKRequest` / `rejectPKRequest` require the challenger's room id (`PKRequest.fromRoomId`).
+* Not provided by the server yet: battle countdown (`onPKTimerTick`) and punishment phase.
+
+**Added**
+* **Session resumption**: the SDK keeps the server's `resume_token` (`session_info`), reconnects with
+  `?resume=<token>` and lets the server restore the same PeerConnection with its own ICE restart. It rejoins only
+  when the server cannot resume. New: `OmniCastClient.onSessionResumed`, `SignalingClient.resumeToken`,
+  `resumeAttempted`, `isResuming`, `waitForResume()`. The SDK no longer starts a competing ICE restart while the
+  server is resuming (no SDP glare).
+* **Gift refusals are visible**: `OmniCastClient.onGiftRejected` (`GiftRejection`) and typed errors
+  `OmniCastErrorCode.giftNotAllowed`, `invalidGift`, `giftUnavailable`.
+* `sendGift(..., transactionId:)` returns the transaction id used; the server credits a transaction id once.
+* `OmniCastErrorCode.nodeFull` + `OmniCastError.retryAfter` for `503 node_full`; reconnects honour `Retry-After`.
+* `OmniCastGiftingBottomSheet.sendOverWebSocket` (set to false when your backend credits gifts via `POST /api/gift`),
+  and `show()` now accepts `gifts`, `onSendGift`, `onGiftSent`.
+* `GiftEvent.fromJson` understands the server's own `gift_processed` broadcast (`coins`, `new_score`).
+* Live protocol tests: `test/integration/live_protocol_test.dart`.
+
+**Behaviour changes**
+* With the server default `GIFT_WS_MODE=off`, gifts sent from the app are refused (`giftNotAllowed`). Credit gifts
+  from your backend through `POST /api/gift` (see README, "Gifts"), or run development servers with
+  `GIFT_WS_MODE=trust`.
+* `InteractionManager.sendGift` / `OmniCastClient.sendGift` return `String` (the transaction id) instead of `void`.
+  Existing calls compile unchanged.
+* Session tokens and resume tokens are redacted from all logs and error text.
+
 ## 0.1.0
 
 Multi-project (multi-tenant) server support and secure authentication.

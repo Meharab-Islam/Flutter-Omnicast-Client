@@ -14,6 +14,11 @@ class OmniCastTokenRequest {
   final bool? canPublish;
   final bool? canSubscribe;
 
+  /// Profile values to sign into the token (level, VIP package, coin balance, entry effect...). Everybody in the room
+  /// sees them and the user cannot change these keys later. A backend that issues tokens should fill them from its own
+  /// database and ignore what the app sends.
+  final Map<String, dynamic>? metadata;
+
   const OmniCastTokenRequest({
     required this.userId,
     this.roomId,
@@ -22,6 +27,7 @@ class OmniCastTokenRequest {
     this.avatarUrl,
     this.canPublish,
     this.canSubscribe,
+    this.metadata,
   });
 
   /// JSON body suitable for forwarding to your own backend, which then calls the OmniCast server
@@ -34,6 +40,7 @@ class OmniCastTokenRequest {
         if (avatarUrl != null) 'avatar_url': avatarUrl,
         if (canPublish != null) 'can_publish': canPublish,
         if (canSubscribe != null) 'can_subscribe': canSubscribe,
+        if (metadata != null && metadata!.isNotEmpty) 'metadata': metadata,
       };
 
   @override

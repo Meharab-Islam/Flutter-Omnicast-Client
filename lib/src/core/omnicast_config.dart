@@ -1,8 +1,13 @@
 import '../auth/omnicast_credentials.dart';
 import '../auth/omnicast_token_generator.dart';
+import '../gifts/gift_models.dart';
 
 /// Configuration parameters for initializing [OmniCastClient] with server credentials and token-based auth.
 class OmniCastConfig {
+  /// How gifts are sent: your backend call (see [OmniCastGiftHandler]). Without it gifts go over the WebSocket, which
+  /// the server only accepts in development (`GIFT_WS_MODE=trust`). Can also be set later with `client.giftHandler`.
+  final OmniCastGiftHandler? giftHandler;
+
   /// The base WebSocket URL for the OmniCast SFU signaling cluster.
   /// Example: `wss://testlive.lolipoplive.top/ws`
   final String hostUrl;
@@ -60,6 +65,7 @@ class OmniCastConfig {
     this.apiSecret,
     String? jwtSecret,
     this.tokenProvider,
+    this.giftHandler,
     this.autoFetchIceServers = true,
     this.legacyLocalTokens = false,
     this.iceServers = const [
@@ -81,6 +87,7 @@ class OmniCastConfig {
     String? apiSecret,
     String? jwtSecret,
     OmniCastTokenProvider? tokenProvider,
+    OmniCastGiftHandler? giftHandler,
     bool autoFetchIceServers = true,
     bool legacyLocalTokens = false,
     List<Map<String, dynamic>>? iceServers,
@@ -119,6 +126,7 @@ class OmniCastConfig {
       apiSecret: apiSecret,
       jwtSecret: jwtSecret ?? apiSecret,
       tokenProvider: tokenProvider,
+      giftHandler: giftHandler,
       autoFetchIceServers: autoFetchIceServers,
       legacyLocalTokens: legacyLocalTokens,
       iceServers:

@@ -77,11 +77,13 @@ class OmniCastSpeakingVideoTile extends StatelessWidget {
                 // 1. Live Video View or Avatar Placeholder
                 if (isCameraEnabled && renderer != null)
                   SizedBox.expand(
-                    child: RTCVideoView(
-                      renderer!,
-                      mirror: effectiveMirror,
-                      objectFit:
-                          RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                    child: RepaintBoundary(
+                      child: RTCVideoView(
+                        renderer!,
+                        mirror: effectiveMirror,
+                        objectFit:
+                            RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                      ),
                     ),
                   )
                 else

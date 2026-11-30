@@ -1,5 +1,55 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../core/omnicast_client.dart';
+
+enum LiveChatEventType { chat, gift, join, leave }
+
+/// One line of [OmniCastLiveChat], typed, for [OmniCastLiveChat.eventBuilder].
+class LiveChatEvent {
+  final LiveChatEventType type;
+  final String userId;
+  final String userName;
+
+  /// The comment (chat), or the localized "joined"/"left" text.
+  final String text;
+
+  /// Gift lines: what was sent, how many, and its artwork if the event carried any.
+  final String? giftName;
+  final String? giftIconUrl;
+  final int giftCount;
+
+  final String? avatarUrl;
+  final DateTime time;
+
+  const LiveChatEvent({
+    required this.type,
+    this.userId = '',
+    this.userName = '',
+    this.text = '',
+    this.giftName,
+    this.giftIconUrl,
+    this.giftCount = 1,
+    this.avatarUrl,
+    required this.time,
+  });
+
+  factory LiveChatEvent.fromMap(Map<String, dynamic> m) => LiveChatEvent(
+        type: switch (m['type']) {
+          'gift' => LiveChatEventType.gift,
+          'join' => LiveChatEventType.join,
+          'leave' => LiveChatEventType.leave,
+          _ => LiveChatEventType.chat,
+        },
+        userId: (m['userId'] ?? '').toString(),
+        userName: (m['user'] ?? '').toString(),
+        text: (m['text'] ?? '').toString(),
+        giftName: m['giftName'] as String?,
+        giftIconUrl: m['giftImage'] as String?,
+        giftCount: (m['count'] as num?)?.toInt() ?? 1,
+        avatarUrl: m['avatar'] as String?,
+        time: m['time'] is DateTime ? m['time'] as DateTime : DateTime.now(),
+      );
+}
 
 /// Turnkey, high-performance real-time chat & interaction overlay widget.
 ///
@@ -19,6 +69,14 @@ class OmniCastLiveChat extends StatefulWidget {
   final bool showGiftEvents;
   final Widget Function(BuildContext context, dynamic event)? customEventBuilder;
 
+  /// Draw any line yourself. Return null to keep the default look for that line, e.g. restyle only gifts:
+  /// `eventBuilder: (context, e) => e.type == LiveChatEventType.gift ? MyGiftLine(e) : null`.
+  final Widget? Function(BuildContext context, LiveChatEvent event)? eventBuilder;
+
+  /// Texts of the join/leave lines (translate them here).
+  final String joinedText;
+  final String leftText;
+
   const OmniCastLiveChat({
     super.key,
     required this.client,
@@ -28,6 +86,9 @@ class OmniCastLiveChat extends StatefulWidget {
     this.showJoinLeaveEvents = true,
     this.showGiftEvents = true,
     this.customEventBuilder,
+    this.eventBuilder,
+    this.joinedText = 'joined the live',
+    this.leftText = 'left the live',
   });
 
   @override
@@ -37,6 +98,7 @@ class OmniCastLiveChat extends StatefulWidget {
 class _OmniCastLiveChatState extends State<OmniCastLiveChat> {
   final ScrollController _scrollController = ScrollController();
   final List<Map<String, dynamic>> _messages = [];
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
 
   @override
   void initState() {
@@ -46,7 +108,7 @@ class _OmniCastLiveChatState extends State<OmniCastLiveChat> {
 
   void _bindChatListeners() {
     // 1. Text Chat
-    widget.client.interaction.onChat.listen((chat) {
+    _subscriptions.add(widget.client.interaction.onChat.listen((chat) {
       if (!mounted) return;
       _addMessage({
         'type': 'chat',
@@ -55,11 +117,11 @@ class _OmniCastLiveChatState extends State<OmniCastLiveChat> {
         'text': chat.text,
         'time': chat.timestamp,
       });
-    });
+    }));
 
     // 2. Gifts
     if (widget.showGiftEvents) {
-      widget.client.interaction.onGift.listen((gift) {
+      _subscriptions.add(widget.client.interaction.onGift.listen((gift) {
         if (!mounted) return;
         _addMessage({
           'type': 'gift',
@@ -69,12 +131,12 @@ class _OmniCastLiveChatState extends State<OmniCastLiveChat> {
           'count': gift.amount,
           'time': DateTime.now(),
         });
-      });
+      }));
     }
 
     // 3. User Join
     if (widget.showJoinLeaveEvents) {
-      widget.client.room.onParticipantJoined.listen((p) {
+      _subscriptions.add(widget.client.room.onParticipantJoined.listen((p) {
         if (!mounted) return;
         final name = (p.displayName != null && p.displayName!.isNotEmpty)
             ? p.displayName!
@@ -84,22 +146,22 @@ class _OmniCastLiveChatState extends State<OmniCastLiveChat> {
           'user': name,
           'userId': p.userId,
           'avatar': p.avatarUrl,
-          'text': 'joined the live',
+          'text': widget.joinedText,
           'time': DateTime.now(),
         });
-      });
+      }));
 
       // 4. User Left
-      widget.client.room.onParticipantLeft.listen((userId) {
+      _subscriptions.add(widget.client.room.onParticipantLeft.listen((userId) {
         if (!mounted) return;
         _addMessage({
           'type': 'leave',
           'user': userId,
           'userId': userId,
-          'text': 'left the live',
+          'text': widget.leftText,
           'time': DateTime.now(),
         });
-      });
+      }));
     }
   }
 
@@ -124,6 +186,9 @@ class _OmniCastLiveChatState extends State<OmniCastLiveChat> {
 
   @override
   void dispose() {
+    for (final sub in _subscriptions) {
+      sub.cancel();
+    }
     _scrollController.dispose();
     super.dispose();
   }
@@ -153,6 +218,8 @@ class _OmniCastLiveChatState extends State<OmniCastLiveChat> {
           physics: const BouncingScrollPhysics(),
           itemBuilder: (context, index) {
             final item = _messages[index];
+            final custom2 = widget.eventBuilder?.call(context, LiveChatEvent.fromMap(item));
+            if (custom2 != null) return custom2;
             if (widget.customEventBuilder != null) {
               final custom = widget.customEventBuilder!(context, item);
               if (custom != const SizedBox.shrink()) return custom;

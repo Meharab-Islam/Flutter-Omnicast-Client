@@ -33,6 +33,22 @@ class MediaController with WidgetsBindingObserver {
   final bool _autoPauseOnBackground;
   bool _wasCameraEnabledBeforePause = false;
 
+  // Keyframe request throttling. The SFU answers a request with a room-wide PLI to the publisher, and a keyframe is
+  // 5-10x the size of a normal frame, so a burst of requests (several video tiles mounting at once) makes the host
+  // encode and upload a burst of keyframes that every viewer then downloads.
+  static const Duration minKeyframeInterval = Duration(milliseconds: 1500);
+  DateTime? _lastKeyframeSentAt;
+  Timer? _keyframeTimer;
+  String? _pendingKeyframeTarget;
+  bool _keyframePending = false;
+
+  // Viewport batching (which remote tiles are on screen), sent to the SFU as one debounced `set_viewport` message.
+  static const Duration viewportDebounce = Duration(milliseconds: 250);
+  final Set<String> _visibleRemoteTracks = {};
+  final Set<String> _hiddenRemoteTracks = {};
+  Timer? _viewportTimer;
+  StreamSubscription? _reconnectSubscription;
+
   // Granular ValueNotifiers for headless UI reactivity
   final ValueNotifier<bool> isMicrophoneMutedNotifier = ValueNotifier<bool>(
     false,
@@ -76,6 +92,10 @@ class MediaController with WidgetsBindingObserver {
 
     _bindDynacastSignaling();
     _bindMediaStateSignaling();
+    // A new socket is a new server-side session view: tell it again which tiles are hidden.
+    _reconnectSubscription = _signalingClient.onReconnected.listen((_) {
+      if (_hiddenRemoteTracks.isNotEmpty) _sendViewport();
+    });
     _roomState.addListener(_onRoomStateChanged);
     if (_autoPauseOnBackground) {
       try {
@@ -129,13 +149,25 @@ class MediaController with WidgetsBindingObserver {
   /// Stops real-time audio energy detection.
   void stopAudioLevelDetection() => _audioLevelDetector.stop();
 
-  /// App Lifecycle Optimization: Automatically pause camera on background to save battery & CPU.
+  /// App Lifecycle Optimization: when the app goes to the background the speaking-indicator polling stops, remote video
+  /// stops being drawn, and (for publishers) the camera is paused, so a backgrounded app does not heat the phone or
+  /// drain the battery. Everything is restored when the app returns.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final toBackground =
+        state == AppLifecycleState.paused || state == AppLifecycleState.hidden;
+    final toForeground = state == AppLifecycleState.resumed;
+
+    if (toBackground) {
+      _audioLevelDetector.suspend();
+    } else if (toForeground) {
+      _audioLevelDetector.resume();
+    }
+
     if (!_autoPauseOnBackground || _roomState.isAudioOnly) return;
 
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
+    if (toBackground) {
+      _mediaStreamManager.setRemoteVideoSuspended(true);
       if (isCameraEnabled) {
         _wasCameraEnabledBeforePause = true;
         OmniCastLogger.log(
@@ -143,7 +175,12 @@ class MediaController with WidgetsBindingObserver {
         );
         setCameraEnabled(false);
       }
-    } else if (state == AppLifecycleState.resumed) {
+    } else if (toForeground) {
+      if (_mediaStreamManager.isRemoteVideoSuspended) {
+        _mediaStreamManager.setRemoteVideoSuspended(false);
+        // Video that was switched off needs a fresh keyframe to show something right away.
+        requestKeyframe();
+      }
       if (_wasCameraEnabledBeforePause) {
         _wasCameraEnabledBeforePause = false;
         OmniCastLogger.log(
@@ -206,9 +243,12 @@ class MediaController with WidgetsBindingObserver {
     Map<String, dynamic>? metadata,
     VideoParameters? videoParameters,
     bool? enableSimulcast,
+    Map<String, dynamic>? roomMetadata,
   }) async {
     OmniCastIds.checkRoomId(roomId);
     OmniCastIds.checkUserId(userId);
+    OmniCastIds.checkMetadata(metadata);
+    OmniCastIds.checkMetadata(roomMetadata, maxBytes: OmniCastIds.maxRoomMetadataBytes);
     String effectiveToken = token ?? '';
     final cfg = _config;
     if (cfg != null) {
@@ -276,6 +316,7 @@ class MediaController with WidgetsBindingObserver {
           'room_type': roomType.name,
           'simulcast': simulcast,
           'metadata': ?metadata,
+          if (roomMetadata != null && roomMetadata.isNotEmpty) 'room_metadata': roomMetadata,
         },
       ),
     );
@@ -519,36 +560,84 @@ class MediaController with WidgetsBindingObserver {
     );
   }
 
-  /// Requests the SFU to dynamically pause/resume a remote peer's video track.
+  /// Tells the SFU which remote tiles are currently on screen.
+  ///
+  /// Calls are cheap: only a real change schedules a message, and changes within [viewportDebounce] are merged into a
+  /// single `set_viewport` carrying the full visible list (the server keeps a whitelist per viewer; the host is always
+  /// visible). [OmniCastNativeViewportTracker] calls this for every item on every scroll tick, which used to send one
+  /// message per item per tick.
   void setRemoteTrackVisibility(String targetUserId, bool isVisible) {
-    if (!_dynacastEnabled || _roomState.isAudioOnly) return;
+    if (!_dynacastEnabled || _roomState.isAudioOnly || targetUserId.isEmpty) {
+      return;
+    }
+    final bool changed;
+    if (isVisible) {
+      changed = _hiddenRemoteTracks.remove(targetUserId) |
+          _visibleRemoteTracks.add(targetUserId);
+    } else {
+      changed = _visibleRemoteTracks.remove(targetUserId) |
+          _hiddenRemoteTracks.add(targetUserId);
+    }
+    if (!changed) return;
+    _viewportTimer?.cancel();
+    _viewportTimer = Timer(viewportDebounce, _sendViewport);
+  }
+
+  void _sendViewport() {
+    _viewportTimer?.cancel();
+    _viewportTimer = null;
+    if (_hiddenRemoteTracks.isEmpty && _visibleRemoteTracks.isEmpty) return;
+    if (!_signalingClient.isConnected) return;
+    // An empty whitelist means "everything" to the server, so when every tile is hidden the host (always forwarded)
+    // stands in to keep the whitelist non-empty.
+    final visible = _hiddenRemoteTracks.isEmpty
+        ? const <String>[]
+        : (_visibleRemoteTracks.isEmpty
+              ? const <String>['host']
+              : _visibleRemoteTracks.toList());
     _signalingClient.send(
       SignalingMessage(
-        event: isVisible
-            ? SignalingEvents.trackResume
-            : SignalingEvents.trackPause,
-        roomId: '',
-        userId: '',
-        targetUser: targetUserId,
+        event: 'set_viewport',
+        roomId: _roomState.roomId ?? '',
+        userId: _roomState.userId ?? '',
+        payload: {'visible_speakers': visible},
       ),
     );
   }
 
-  /// Sends an immediate Keyframe / Picture Loss Indication (PLI) request to the SFU
-  /// to ensure remote video encoders output an instantaneous IDR frame for smooth video playback.
+  /// Asks the SFU for an immediate keyframe (PLI) so a newly shown video renders without waiting for the next one.
+  ///
+  /// Requests are rate limited to one per [minKeyframeInterval]: the SFU forwards each one to the publisher for the
+  /// whole room, so requests that arrive faster are merged into a single trailing request instead of being dropped.
   void requestKeyframe({String? targetUserId}) {
-    if (_signalingClient.isConnected && _roomState.isInRoom) {
-      _signalingClient.send(
-        SignalingMessage(
-          event: 'request_keyframe',
-          roomId: _roomState.roomId ?? '',
-          userId: _roomState.userId ?? '',
-          payload: {
-            'target_user': targetUserId,
-          },
-        ),
-      );
+    if (!_signalingClient.isConnected || !_roomState.isInRoom) return;
+    final now = DateTime.now();
+    final last = _lastKeyframeSentAt;
+    if (last == null || now.difference(last) >= minKeyframeInterval) {
+      _sendKeyframeRequest(targetUserId);
+      return;
     }
+    _pendingKeyframeTarget = targetUserId ?? _pendingKeyframeTarget;
+    if (_keyframePending) return;
+    _keyframePending = true;
+    _keyframeTimer = Timer(minKeyframeInterval - now.difference(last), () {
+      _keyframePending = false;
+      final target = _pendingKeyframeTarget;
+      _pendingKeyframeTarget = null;
+      requestKeyframe(targetUserId: target);
+    });
+  }
+
+  void _sendKeyframeRequest(String? targetUserId) {
+    _lastKeyframeSentAt = DateTime.now();
+    _signalingClient.send(
+      SignalingMessage(
+        event: 'request_keyframe',
+        roomId: _roomState.roomId ?? '',
+        userId: _roomState.userId ?? '',
+        payload: {'target_user': targetUserId},
+      ),
+    );
   }
 
   /// Built-in hardware permission requester for Camera and Microphone.
@@ -593,6 +682,9 @@ class MediaController with WidgetsBindingObserver {
     }
     _dynacastSubscription?.cancel();
     _mediaStateSubscription?.cancel();
+    _reconnectSubscription?.cancel();
+    _keyframeTimer?.cancel();
+    _viewportTimer?.cancel();
     _audioLevelDetector.dispose();
     isMicrophoneMutedNotifier.dispose();
     isCameraEnabledNotifier.dispose();

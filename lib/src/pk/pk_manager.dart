@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../models/pk_models.dart';
 import '../models/signaling_message.dart';
+import '../media/media_stream_manager.dart';
 import '../signaling/signaling_client.dart';
 import '../state/room_state.dart';
 import '../webrtc/webrtc_manager.dart';
@@ -14,6 +15,7 @@ class PKManager {
   final SignalingClient _signalingClient;
   final WebRTCManager _webRTCManager;
   final RoomState _roomState;
+  final MediaStreamManager? _mediaStreamManager;
 
   // Granular atomic ValueNotifiers for headless UI composition
   final ValueNotifier<PKState> pkStateNotifier = ValueNotifier<PKState>(
@@ -28,14 +30,18 @@ class PKManager {
   final _pkScoreController = StreamController<PKScoreUpdate>.broadcast();
   final _pkEndedController = StreamController<String>.broadcast();
   final _pkRequestedController = StreamController<SignalingMessage>.broadcast();
+  final _pkRequestReceivedController = StreamController<PKRequest>.broadcast();
+  final _pkRejectedController = StreamController<PKRequest>.broadcast();
 
   PKManager({
     required SignalingClient signalingClient,
     required WebRTCManager webRTCManager,
     required RoomState roomState,
+    MediaStreamManager? mediaStreamManager,
   }) : _signalingClient = signalingClient,
        _webRTCManager = webRTCManager,
-       _roomState = roomState {
+       _roomState = roomState,
+       _mediaStreamManager = mediaStreamManager {
     _bindStreams();
     _bindStateNotifiers();
   }
@@ -50,6 +56,13 @@ class PKManager {
   Stream<PKScoreUpdate> get onPKScoreUpdated => _pkScoreController.stream;
   Stream<String> get onPKEnded => _pkEndedController.stream;
   Stream<SignalingMessage> get onPKRequested => _pkRequestedController.stream;
+
+  /// Challenges from other hosts, parsed. Answer with [acceptPK] or [rejectPK].
+  Stream<PKRequest> get onPKRequestReceived =>
+      _pkRequestReceivedController.stream;
+
+  /// Fires on the challenger's side when the other host declined ([PKRequest.fromRoomId] is the declining room).
+  Stream<PKRequest> get onPKRejected => _pkRejectedController.stream;
 
   void _bindStateNotifiers() {
     _roomState.addListener(_syncPKNotifiers);
@@ -67,6 +80,19 @@ class PKManager {
       switch (msg.event) {
         case SignalingEvents.pkRequest:
           _pkRequestedController.add(msg);
+          final request = PKRequest.fromPayload(
+            msg.payload,
+            fallbackHostId: msg.userId,
+          );
+          if (request != null) _pkRequestReceivedController.add(request);
+          break;
+
+        case SignalingEvents.pkReject:
+          final rejected = PKRequest.fromPayload(
+            msg.payload,
+            fallbackHostId: msg.userId,
+          );
+          if (rejected != null) _pkRejectedController.add(rejected);
           break;
 
         case 'pk_started':
@@ -156,14 +182,18 @@ class PKManager {
           final battleId = msg.payload is Map
               ? (msg.payload['battle_id'] as String? ?? '')
               : msg.payload.toString();
-          _roomState.endPKBattle();
+          _finishBattle();
           _pkEndedController.add(battleId);
           break;
       }
     });
   }
 
-  /// Sends a cross-room PK battle challenge to an opponent host.
+  /// Sends a cross-room PK battle challenge to the host of [targetRoomId].
+  ///
+  /// The opponent's **room id** is what the server needs. If only [targetHostId] is known it is used as the room id,
+  /// which is right for apps that name a host's room after the host. Refusals (room not live, already battling)
+  /// arrive on `client.onError` as `pkTargetNotFound` / `pkUnavailable`.
   void sendPKRequest({
     String? targetRoomId,
     String? targetHostId,
@@ -175,6 +205,7 @@ class PKManager {
     final room = (targetRoomId != null && targetRoomId.isNotEmpty)
         ? targetRoomId
         : host;
+    if (room.isEmpty) return;
     final dur = duration ?? durationSeconds;
 
     _signalingClient.send(
@@ -182,52 +213,85 @@ class PKManager {
         event: SignalingEvents.pkRequest,
         roomId: _roomState.roomId!,
         userId: _roomState.userId!,
-        targetUser: host,
+        targetUser: room,
         payload: {
+          'target_room': room,
           'target_room_id': room,
-          'target_host_id': host,
+          if (host.isNotEmpty) 'target_host_id': host,
           'duration_seconds': dur,
         },
       ),
     );
   }
 
-  /// Accepts an incoming PK battle challenge and notifies the SFU engine.
+  /// Accepts a received challenge: the server starts the battle in both rooms (`pk_started`).
+  void acceptPK(PKRequest request) {
+    acceptPKRequest(
+      request.battleId,
+      opponentRoomId: request.fromRoomId,
+      opponentHostId: request.fromHostId,
+    );
+  }
+
+  /// Declines a received challenge; the challenger's host gets [onPKRejected].
+  void rejectPK(PKRequest request) {
+    rejectPKRequest(request.battleId, opponentRoomId: request.fromRoomId);
+  }
+
+  /// Accepts an incoming PK battle challenge. Prefer [acceptPK]; [opponentRoomId] (the challenger's room, `from_room_id`
+  /// of the request) is required, without it nothing is sent.
   void acceptPKRequest(
     String battleId, {
     String? opponentRoomId,
     String? opponentHostId,
   }) {
     if (!_roomState.isInRoom || !_roomState.isHost) return;
+    if (opponentRoomId == null || opponentRoomId.isEmpty) {
+      OmniCastLogger.error(
+        '[PKManager] acceptPKRequest needs the challenger room id (PKRequest.fromRoomId).',
+      );
+      return;
+    }
 
     _signalingClient.send(
       SignalingMessage(
         event: SignalingEvents.pkAccept,
         roomId: _roomState.roomId!,
         userId: _roomState.userId!,
+        targetUser: opponentRoomId,
         payload: {
           'battle_id': battleId,
-          'opponent_room_id': ?opponentRoomId,
-          'opponent_host_id': ?opponentHostId,
+          'target_room': opponentRoomId,
+          'from_room_id': opponentRoomId,
+          'opponent_room_id': opponentRoomId,
+          if (opponentHostId != null && opponentHostId.isNotEmpty)
+            'opponent_host_id': opponentHostId,
         },
       ),
     );
-
-    if (opponentRoomId != null && opponentHostId != null) {
-      _subscribeToOpponentTracks(opponentRoomId, opponentHostId);
-    }
   }
 
-  /// Rejects an incoming PK challenge.
-  void rejectPKRequest(String battleId) {
+  /// Declines an incoming PK challenge. Prefer [rejectPK].
+  void rejectPKRequest(String battleId, {String? opponentRoomId}) {
     if (!_roomState.isInRoom || !_roomState.isHost) return;
+    if (opponentRoomId == null || opponentRoomId.isEmpty) {
+      OmniCastLogger.error(
+        '[PKManager] rejectPKRequest needs the challenger room id (PKRequest.fromRoomId).',
+      );
+      return;
+    }
 
     _signalingClient.send(
       SignalingMessage(
         event: SignalingEvents.pkReject,
         roomId: _roomState.roomId!,
         userId: _roomState.userId!,
-        payload: {'battle_id': battleId},
+        targetUser: opponentRoomId,
+        payload: {
+          'battle_id': battleId,
+          'target_room': opponentRoomId,
+          'from_room_id': opponentRoomId,
+        },
       ),
     );
   }
@@ -248,34 +312,42 @@ class PKManager {
     _roomState.endPKBattle();
   }
 
-  /// Signals the SFU engine to bridge and forward the opponent's cross-room WebRTC tracks.
+  /// Maps the id of a `pk-<id>` track back to the opponent's real user id. The server sanitizes ids that go into SDP
+  /// (anything but letters, digits, `-` and `_` becomes `_`), so the known opponent id is matched in its sanitized form.
+  static String opponentUserIdForWireId(String wireId, String? opponentUserId) {
+    final opponent = opponentUserId ?? '';
+    if (opponent.isNotEmpty && opponent.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_') == wireId) {
+      return opponent;
+    }
+    return wireId;
+  }
+
+  /// Ends the battle locally and releases the opponent's video renderer (the server detaches their tracks too).
+  void _finishBattle() {
+    final opponent = _roomState.activePK?.opponentUserId ?? '';
+    _roomState.endPKBattle();
+    if (opponent.isNotEmpty) {
+      final media = _mediaStreamManager;
+      if (media != null) {
+        media.removeRemoteRenderer(opponent).catchError((Object e) {
+          OmniCastLogger.error('[PKManager] releasing opponent renderer failed: $e');
+        });
+      }
+    }
+  }
+
+  /// Marks the opponent as an active remote user so renderers are created as soon as their track arrives. The server
+  /// itself injects the opponent host's audio/video into this room's PeerConnection and renegotiates; the client does
+  /// not have to subscribe to anything.
   void _subscribeToOpponentTracks(
     String opponentRoomId,
     String opponentUserId,
   ) {
     OmniCastLogger.log(
-      '[PKManager] Subscribing to opponent tracks for room: $opponentRoomId, host: $opponentUserId',
+      '[PKManager] Opponent room $opponentRoomId, host $opponentUserId: expecting their tracks from the server.',
     );
-
-    if (_roomState.isInRoom &&
-        _roomState.roomId != null &&
-        _roomState.userId != null) {
-      _signalingClient.send(
-        SignalingMessage(
-          event: 'subscribe_cross_room',
-          roomId: _roomState.roomId!,
-          userId: _roomState.userId!,
-          targetUser: opponentUserId,
-          payload: {
-            'source_room_id': opponentRoomId,
-            'source_user_id': opponentUserId,
-          },
-        ),
-      );
-    }
-
-    // Register active remote user so renderers get initialized immediately
-    _roomState.addActiveRemoteUser(opponentUserId);
+    if (opponentUserId.isNotEmpty)
+      _roomState.addActiveRemoteUser(opponentUserId);
   }
 
   /// Disposes internal controllers and notifiers.
@@ -290,5 +362,7 @@ class PKManager {
     await _pkScoreController.close();
     await _pkEndedController.close();
     await _pkRequestedController.close();
+    await _pkRequestReceivedController.close();
+    await _pkRejectedController.close();
   }
 }

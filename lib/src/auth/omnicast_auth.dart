@@ -83,7 +83,7 @@ class OmniCastAuth {
     if (_hasKeyAndSecret) {
       if (!_warnedSecretInApp) {
         _warnedSecretInApp = true;
-        OmniCastLogger.error(
+        OmniCastLogger.warn(
           '[OmniCast] apiSecret is configured inside the app. Anyone who unpacks the app can read it. '
           'Use OmniCastConfig.tokenProvider with your own backend in production.',
         );

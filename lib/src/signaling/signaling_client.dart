@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -51,6 +52,16 @@ class SignalingClient {
   final _roomClosedController = StreamController<String>.broadcast();
   final _errorController = StreamController<OmniCastError>.broadcast();
   final _roomListController = StreamController<List<RoomModel>>.broadcast();
+  final _sessionResumedController = StreamController<void>.broadcast();
+  final _giftRejectedController = StreamController<GiftRejection>.broadcast();
+
+  // Session resumption (see docs/SESSION_RESUME.md): the server hands out a single-use token on every connection; after
+  // a network change the new WebSocket presents it so the server re-attaches the SAME PeerConnection.
+  String? _resumeToken;
+  int _resumeTtlSec = 0;
+  bool _resumeOnNextConnect = false;
+  bool _resumeAttempted = false;
+  Completer<bool>? _resumeOutcome;
 
   // Reconnection state
   bool autoReconnect;
@@ -59,6 +70,12 @@ class SignalingClient {
 
   /// Used only to find out *why* a WebSocket handshake was refused (see [_classifyConnectionError]).
   final http.Client? _probeClient;
+
+  /// Spreads reconnects of many clients (a node restart drops them all at once) so they do not arrive together.
+  final math.Random _random = math.Random();
+
+  /// Floor for the next reconnect delay, set when the server answered `Retry-After`.
+  Duration _retryAfterFloor = Duration.zero;
 
   SignalingClient({
     this.heartbeatInterval = const Duration(seconds: 15),
@@ -71,6 +88,22 @@ class SignalingClient {
   bool get isConnected => _connectionState == ClientConnectionState.connected;
   String? get wsUrl => _wsUrl;
   String? get token => _token;
+
+  /// The single-use token the server last issued for resuming this session (null until `session_info` arrived or
+  /// after it was used). Treat it like a credential: never log it.
+  String? get resumeToken => _resumeToken;
+
+  /// How long the server keeps a dropped session waiting for a reconnect (`ttl_sec` of `session_info`); zero when
+  /// the server did not offer resumption. Reconnects slower than this fall back to a normal rejoin.
+  Duration get resumeWindow => Duration(seconds: _resumeTtlSec);
+
+  /// True while the current connection is a reconnect that presented a resume token and the server has not yet
+  /// confirmed (`session_resumed`) or refused (`session_resume_failed`) it. During this window the SDK must not start
+  /// its own ICE restart: the server sends the restart offer, and two offers would collide (SDP glare).
+  bool get isResuming => _resumeOutcome != null && !_resumeOutcome!.isCompleted;
+
+  /// Whether the current connection presented a resume token (see [waitForResume]).
+  bool get resumeAttempted => _resumeAttempted;
 
   // Streams
   Stream<ClientConnectionState> get onConnectionStateChanged =>
@@ -107,15 +140,26 @@ class SignalingClient {
   /// Room lists delivered by the server in answer to [requestRoomList].
   Stream<List<RoomModel>> get onRoomList => _roomListController.stream;
 
+  /// Fires when the server re-attached a reconnected WebSocket to the existing PeerConnection (no new join needed).
+  Stream<void> get onSessionResumed => _sessionResumedController.stream;
+
+  /// Gifts the server refused (see [GiftRejection]). The same refusal is also delivered on [onError].
+  Stream<GiftRejection> get onGiftRejected => _giftRejectedController.stream;
+
   /// Called before (re)connecting when the current token has expired or was rejected. Return a fresh token, or null
   /// to keep the old one. Set by the SDK when a `tokenProvider` is configured.
   Future<String?> Function()? tokenRefresher;
 
   /// Asks the server for the live rooms of the connected project (WebSocket `get_rooms`). Unlike the unauthenticated
   /// REST listing this is always scoped to the project of the token.
-  Future<List<RoomModel>> requestRoomList({Duration timeout = const Duration(seconds: 5)}) async {
+  Future<List<RoomModel>> requestRoomList({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
     if (!isConnected) return const [];
-    final reply = _roomListController.stream.first.timeout(timeout, onTimeout: () => const []);
+    final reply = _roomListController.stream.first.timeout(
+      timeout,
+      onTimeout: () => const [],
+    );
     send(const SignalingMessage(event: 'get_rooms', roomId: '', userId: ''));
     return reply;
   }
@@ -129,6 +173,9 @@ class SignalingClient {
     _wsUrl = wsUrl;
     _token = token;
     _reconnectAttempts = 0;
+    _resumeToken =
+        null; // a deliberate new connect() never resumes an older session
+    _resumeOnNextConnect = false;
 
     await _establishConnection();
   }
@@ -171,7 +218,18 @@ class SignalingClient {
         uri = uri.replace(queryParameters: queryParams);
       }
 
-      OmniCastLogger.log('[SignalingClient] Connecting to WebSocket: ${uri.replace(queryParameters: {...uri.queryParameters, if (uri.queryParameters.containsKey('token')) 'token': '***'})}');
+      // Only an automatic reconnect may resume; the token stays stored until the connection succeeded, because a
+      // failed handshake never reached the server and the token is still valid for the next attempt.
+      final resumeToken = _resumeOnNextConnect ? _resumeToken : null;
+      if (resumeToken != null) {
+        uri = uri.replace(
+          queryParameters: {...uri.queryParameters, 'resume': resumeToken},
+        );
+      }
+
+      OmniCastLogger.log(
+        '[SignalingClient] Connecting to WebSocket: ${uri.replace(queryParameters: {...uri.queryParameters, if (uri.queryParameters.containsKey('token')) 'token': '***', if (uri.queryParameters.containsKey('resume')) 'resume': '***'})}',
+      );
 
       await _cleanupActiveConnection();
 
@@ -186,11 +244,22 @@ class SignalingClient {
         cancelOnError: false,
       );
 
+      // The server took (and consumed) the token as soon as the socket was accepted.
+      _resumeAttempted = resumeToken != null;
+      _resumeToken = null;
+      _resumeOnNextConnect = false;
+      _resumeOutcome = _resumeAttempted ? Completer<bool>() : null;
+
       _updateState(ClientConnectionState.connected);
       _startHeartbeat();
-      OmniCastLogger.log('[SignalingClient] WebSocket successfully connected.');
+      OmniCastLogger.log(
+        '[SignalingClient] WebSocket successfully connected'
+        '${_resumeAttempted ? ' (resuming the previous session)' : ''}.',
+      );
     } catch (e) {
-      OmniCastLogger.error('[SignalingClient] Connection error: ${_redact(e.toString())}');
+      OmniCastLogger.error(
+        '[SignalingClient] Connection error: ${_redact(e.toString())}',
+      );
       _updateState(ClientConnectionState.disconnected);
       final err = await _classifyConnectionError(e);
       _errorController.add(err);
@@ -206,12 +275,24 @@ class SignalingClient {
   /// `connectionFailed`.)
   Future<OmniCastError> _classifyConnectionError(Object e) async {
     final text = _redact(e.toString());
-    int? status = int.tryParse(RegExp(r'status code:\s*(\d{3})').firstMatch(text)?.group(1) ?? '');
-    if (status == null && text.contains('was not upgraded') && _wsUrl != null) {
-      status = await _probeHandshakeStatus();
+    int? status = int.tryParse(
+      RegExp(r'status code:\s*(\d{3})').firstMatch(text)?.group(1) ?? '',
+    );
+    _HandshakeProbe? probe;
+    // A 503 is probed too: its body tells "node is full, retry soon" (node_full) apart from "draining for maintenance".
+    if ((status == null && text.contains('was not upgraded') ||
+            status == 503) &&
+        _wsUrl != null) {
+      probe = await _probeHandshake();
+      status ??= probe?.status;
     }
     if (status == 401 || status == 403 || status == 503) {
-      return OmniCastError.fromHttp(status!, body: 'WebSocket handshake rejected (HTTP $status)');
+      return OmniCastError.fromHttp(
+        status!,
+        body: 'WebSocket handshake rejected (HTTP $status)',
+        json: probe?.json,
+        retryAfter: probe?.retryAfter,
+      );
     }
     return OmniCastError(
       code: OmniCastErrorCode.connectionFailed,
@@ -221,22 +302,48 @@ class SignalingClient {
   }
 
   /// Removes session tokens from text that ends up in logs or error messages.
-  static String _redact(String text) => text.replaceAll(RegExp(r'token=[^&#\s\x27"]+'), 'token=***');
+  static String _redact(String text) => text.replaceAllMapped(
+    RegExp(r'(token|resume)=[^&#\s\x27"]+'),
+    (m) => '${m[1]}=***',
+  );
 
-  Future<int?> _probeHandshakeStatus() async {
+  @visibleForTesting
+  static String redactForTest(String text) => _redact(text);
+
+  Future<_HandshakeProbe?> _probeHandshake() async {
     final client = _probeClient ?? http.Client();
     try {
       var uri = Uri.parse(_wsUrl!);
       final query = Map<String, String>.from(uri.queryParameters);
       if (_token != null && _token!.isNotEmpty) query['token'] = _token!;
-      uri = uri.replace(scheme: uri.scheme == 'wss' ? 'https' : 'http', queryParameters: query);
-      final res = await client.get(uri, headers: const {
-        'Connection': 'Upgrade',
-        'Upgrade': 'websocket',
-        'Sec-WebSocket-Version': '13',
-        'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
-      }).timeout(const Duration(seconds: 3));
-      return res.statusCode;
+      uri = uri.replace(
+        scheme: uri.scheme == 'wss' ? 'https' : 'http',
+        queryParameters: query,
+      );
+      final res = await client
+          .get(
+            uri,
+            headers: const {
+              'Connection': 'Upgrade',
+              'Upgrade': 'websocket',
+              'Sec-WebSocket-Version': '13',
+              'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+            },
+          )
+          .timeout(const Duration(seconds: 3));
+      Map<String, dynamic>? json;
+      try {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) json = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+      final seconds = int.tryParse(res.headers['retry-after'] ?? '');
+      return _HandshakeProbe(
+        res.statusCode,
+        json,
+        seconds == null || seconds < 0
+            ? null
+            : Duration(seconds: math.min(seconds, 60)),
+      );
     } catch (_) {
       return null;
     } finally {
@@ -250,14 +357,19 @@ class SignalingClient {
     try {
       final parts = token.split('.');
       if (parts.length < 2) return null;
-      final payload = jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1])))) as Map<String, dynamic>;
+      final payload =
+          jsonDecode(
+                utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+              )
+              as Map<String, dynamic>;
       final exp = payload['exp'];
-      if (exp is num) return DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000);
+      if (exp is num)
+        return DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000);
     } catch (_) {}
     return null;
   }
 
-  void _onDataReceived(dynamic rawData) async {
+  Future<void> _onDataReceived(dynamic rawData) async {
     if (rawData is! String) return;
 
     SignalingMessage? msg;
@@ -303,19 +415,23 @@ class SignalingClient {
 
       case SignalingEvents.chat:
         if (msg.payload is Map<String, dynamic>) {
-          final chat = ChatMessage.fromJson(msg.payload as Map<String, dynamic>);
+          final chat = ChatMessage.fromJson(
+            msg.payload as Map<String, dynamic>,
+          );
           // The server stamps the real sender on the envelope; the payload is written by the sender and can lie.
-          _chatController.add(msg.userId.isEmpty || msg.userId == chat.senderId
-              ? chat
-              : ChatMessage(
-                  id: chat.id,
-                  senderId: msg.userId,
-                  senderName: chat.senderName,
-                  senderAvatar: chat.senderAvatar,
-                  text: chat.text,
-                  senderLevel: chat.senderLevel,
-                  timestamp: chat.timestamp,
-                ));
+          _chatController.add(
+            msg.userId.isEmpty || msg.userId == chat.senderId
+                ? chat
+                : ChatMessage(
+                    id: chat.id,
+                    senderId: msg.userId,
+                    senderName: chat.senderName,
+                    senderAvatar: chat.senderAvatar,
+                    text: chat.text,
+                    senderLevel: chat.senderLevel,
+                    timestamp: chat.timestamp,
+                  ),
+          );
         } else if (msg.payload is String) {
           _chatController.add(
             ChatMessage(
@@ -404,6 +520,41 @@ class SignalingClient {
         }
         break;
 
+      case 'session_info':
+        final info = msg.payload;
+        if (info is Map &&
+            info['resume_token'] is String &&
+            (info['resume_token'] as String).isNotEmpty) {
+          _resumeToken = info['resume_token'] as String;
+          _resumeTtlSec = (info['ttl_sec'] as num?)?.toInt() ?? 0;
+        }
+        break;
+
+      case 'session_resumed':
+        _completeResume(true);
+        _sessionResumedController.add(null);
+        break;
+
+      case 'session_resume_failed':
+        OmniCastLogger.log(
+          '[SignalingClient] Server could not resume the session: ${msg.payload}',
+        );
+        _completeResume(false);
+        break;
+
+      case 'gift_rejected':
+        final rejection = GiftRejection.fromJson(
+          msg.payload is Map
+              ? Map<String, dynamic>.from(msg.payload as Map)
+              : const <String, dynamic>{},
+          roomId: msg.roomId,
+        );
+        OmniCastLogger.error('[SignalingClient] Gift rejected: $rejection');
+        _giftRejectedController.add(rejection);
+        final giftErr = OmniCastError.fromSignaling(msg);
+        if (giftErr != null) _errorController.add(giftErr);
+        break;
+
       case 'error':
         final err = OmniCastError.fromSignaling(msg);
         if (err != null) {
@@ -416,7 +567,10 @@ class SignalingClient {
         final raw = msg.payload;
         if (raw is List) {
           _roomListController.add(
-            raw.whereType<Map>().map((e) => RoomModel.fromJson(Map<String, dynamic>.from(e))).toList(),
+            raw
+                .whereType<Map>()
+                .map((e) => RoomModel.fromJson(Map<String, dynamic>.from(e)))
+                .toList(),
           );
         } else {
           _roomListController.add(const []);
@@ -448,7 +602,12 @@ class SignalingClient {
   /// Injects a raw JSON or message payload directly (useful for tests and synthetic messages).
   @visibleForTesting
   Future<void> handleRawMessage(dynamic rawData) async {
-    _onDataReceived(rawData);
+    await _onDataReceived(rawData);
+    // Broadcast listeners are called from microtasks: let them run before the caller continues. (A timer-based wait
+    // would never finish inside a fake-async widget test.)
+    for (var i = 0; i < 3; i++) {
+      await Future<void>.microtask(() {});
+    }
   }
 
   void _scheduleReconnect() {
@@ -456,10 +615,18 @@ class SignalingClient {
     if (_reconnectTimer != null && _reconnectTimer!.isActive) return;
 
     _reconnectAttempts++;
-    final delaySeconds = (_reconnectAttempts <= 1)
-        ? 1
-        : (_reconnectAttempts == 2 ? 2 : (_reconnectAttempts == 3 ? 3 : 5));
-    final delay = Duration(seconds: delaySeconds);
+    // 1, 2, 3, 5, 8, 12, then 15 s. A short first retry recovers a network blip at once; the growing tail keeps a
+    // long outage (or a restarting server with thousands of clients) from being hammered every few seconds.
+    const backoffSeconds = [1, 2, 3, 5, 8, 12, 15];
+    final delaySeconds =
+        backoffSeconds[(_reconnectAttempts - 1).clamp(0, backoffSeconds.length - 1)];
+    // +-20% jitter, and never sooner than the server's Retry-After.
+    final jittered = Duration(
+      milliseconds: (delaySeconds * 1000 * (0.8 + _random.nextDouble() * 0.4))
+          .round(),
+    );
+    final delay = jittered < _retryAfterFloor ? _retryAfterFloor : jittered;
+    _retryAfterFloor = Duration.zero;
 
     OmniCastLogger.log(
       '[SignalingClient] Network lost -> Scheduling auto-reconnect attempt #$_reconnectAttempts in ${delay.inSeconds}s',
@@ -470,7 +637,9 @@ class SignalingClient {
       try {
         OmniCastLogger.log('[SignalingClient] Reconnecting WebSocket...');
         final exp = tokenExpiry(_token);
-        if (tokenRefresher != null && exp != null && DateTime.now().isAfter(exp.subtract(const Duration(minutes: 1)))) {
+        if (tokenRefresher != null &&
+            exp != null &&
+            DateTime.now().isAfter(exp.subtract(const Duration(minutes: 1)))) {
           final fresh = await tokenRefresher!();
           if (fresh != null && fresh.isNotEmpty) _token = fresh;
         }
@@ -481,8 +650,12 @@ class SignalingClient {
           '[SignalingClient] WebSocket successfully reconnected!',
         );
       } catch (e) {
-        final unauthorized = e is OmniCastException &&
-            (e.code == OmniCastErrorCode.unauthorized || e.code == OmniCastErrorCode.tenantSuspended);
+        if (e is OmniCastException && e.error.retryAfter != null)
+          _retryAfterFloor = e.error.retryAfter!;
+        final unauthorized =
+            e is OmniCastException &&
+            (e.code == OmniCastErrorCode.unauthorized ||
+                e.code == OmniCastErrorCode.tenantSuspended);
         if (unauthorized && tokenRefresher != null && _reconnectAttempts <= 1) {
           // The token may have been revoked or expired: try once with a fresh one.
           try {
@@ -495,7 +668,9 @@ class SignalingClient {
           } catch (_) {}
         }
         if (unauthorized) {
-          OmniCastLogger.error('[SignalingClient] Reconnect stopped: the server rejected the token ($e)');
+          OmniCastLogger.error(
+            '[SignalingClient] Reconnect stopped: the server rejected the token ($e)',
+          );
           return; // retrying with the same rejected token can never succeed
         }
         OmniCastLogger.error(
@@ -507,15 +682,44 @@ class SignalingClient {
   }
 
   void _onError(dynamic error) {
-    OmniCastLogger.error('[SignalingClient] Stream error: $error');
-    _updateState(ClientConnectionState.disconnected);
-    _scheduleReconnect();
+    OmniCastLogger.error(
+      '[SignalingClient] Stream error: ${_redact(error.toString())}',
+    );
+    _connectionLost();
   }
 
   void _onDone() {
     OmniCastLogger.log('[SignalingClient] Connection closed');
+    _connectionLost();
+  }
+
+  /// The socket died without us asking for it: reconnect, and offer the server the chance to resume the session.
+  void _connectionLost() {
+    _completeResume(
+      false,
+    ); // a resume that was still pending can no longer happen on this socket
+    _resumeOnNextConnect = _resumeToken != null && !_isDisposed;
     _updateState(ClientConnectionState.disconnected);
     _scheduleReconnect();
+  }
+
+  void _completeResume(bool resumed) {
+    final outcome = _resumeOutcome;
+    if (outcome != null && !outcome.isCompleted) outcome.complete(resumed);
+  }
+
+  /// Completes with true when the server resumed the session on this (re)connection, and with false when it refused,
+  /// did not answer within [timeout], or no resume was attempted. After `false` the caller must do a normal rejoin.
+  Future<bool> waitForResume({Duration timeout = const Duration(seconds: 4)}) {
+    final outcome = _resumeOutcome;
+    if (outcome == null) return Future.value(false);
+    return outcome.future.timeout(
+      timeout,
+      onTimeout: () {
+        _completeResume(false);
+        return false;
+      },
+    );
   }
 
   void _updateState(ClientConnectionState state) {
@@ -576,11 +780,19 @@ class SignalingClient {
     }
   }
 
+  /// Closes the socket as a network loss would (no `leave`, auto-reconnect and resume stay armed). Tests only.
+  @visibleForTesting
+  Future<void> debugDropConnection() async => _channel?.sink.close(1000);
+
   /// Disconnects the signaling client without destroying stream controllers.
   Future<void> disconnect() async {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _reconnectAttempts = 0;
+    _resumeToken =
+        null; // a deliberate disconnect ends the session: nothing to resume
+    _resumeOnNextConnect = false;
+    _completeResume(false);
     await _cleanupActiveConnection();
     _updateState(ClientConnectionState.disconnected);
   }
@@ -612,5 +824,15 @@ class SignalingClient {
     await _roomClosedController.close();
     await _errorController.close();
     await _roomListController.close();
+    await _sessionResumedController.close();
+    await _giftRejectedController.close();
   }
+}
+
+/// What a refused WebSocket handshake looked like when probed over plain HTTP.
+class _HandshakeProbe {
+  final int status;
+  final Map<String, dynamic>? json;
+  final Duration? retryAfter;
+  const _HandshakeProbe(this.status, this.json, this.retryAfter);
 }

@@ -18,11 +18,21 @@ enum OmniCastErrorCode {
   /// Only the host of a room may start, accept or stop PK battles.
   forbiddenPk,
 
+  /// The PK opponent's room is not live (or the opponent host is unreachable), or no opponent room was named.
+  pkTargetNotFound,
+
+  /// A PK battle cannot start now: one of the rooms is already battling, the room was challenged against itself, or
+  /// the challenger left before the request was accepted.
+  pkUnavailable,
+
   /// The room id is not valid (allowed: letters, digits, `.`, `_`, `-`; max 128 characters).
   invalidRoomId,
 
   /// The user id is not valid (1-128 characters, no whitespace or `* ? [ ] \`).
   invalidUserId,
+
+  /// The profile metadata is refused: more than 4096 bytes of JSON, more than 32 keys, or an empty / over-long key.
+  invalidMetadata,
 
   /// You were banned from this room by the host.
   userBanned,
@@ -47,6 +57,20 @@ enum OmniCastErrorCode {
 
   /// The server is draining for maintenance and does not accept new rooms.
   serverDraining,
+
+  /// This server node is at its connection or memory limit and refuses NEW connections (HTTP 503 `node_full`).
+  /// Retry after [OmniCastError.retryAfter]; a load balancer in front of several nodes will route the retry elsewhere.
+  nodeFull,
+
+  /// The server does not let app clients credit gifts over the WebSocket (`GIFT_WS_MODE=off`, the secure default).
+  /// Deduct the coins in your own backend and let it call the server's `POST /api/gift`.
+  giftNotAllowed,
+
+  /// The gift was malformed (non-positive or too many coins, missing transaction id) or the room does not exist.
+  invalidGift,
+
+  /// The server could not check the gift's transaction id right now. Retry the SAME gift with the same transaction id.
+  giftUnavailable,
 
   /// No way to obtain a token: configure a `tokenProvider`, or `apiKey` + `apiSecret` (development only).
   noCredentials,
@@ -78,6 +102,9 @@ class OmniCastError {
   /// The raw `code` string the server sent (useful for codes this SDK version does not know yet).
   final String? serverCode;
 
+  /// How long the server asked the client to wait before retrying (`Retry-After`), if it said so.
+  final Duration? retryAfter;
+
   const OmniCastError({
     required this.code,
     required this.message,
@@ -85,27 +112,31 @@ class OmniCastError {
     this.roomId,
     this.statusCode,
     this.serverCode,
+    this.retryAfter,
   });
 
   /// Whether the action can reasonably be retried after waiting (rate limits, full rooms, drains).
   bool get isRetryable =>
       code == OmniCastErrorCode.rateLimited ||
       code == OmniCastErrorCode.serverDraining ||
+      code == OmniCastErrorCode.nodeFull ||
+      code == OmniCastErrorCode.giftUnavailable ||
       code == OmniCastErrorCode.connectionFailed ||
       code == OmniCastErrorCode.roomFull ||
       code == OmniCastErrorCode.tenantLimitExceeded;
 
   /// Errors that mean the join / publish that was just attempted did not happen.
   bool get isSessionFatal => const {
-        OmniCastErrorCode.tenantLimitExceeded,
-        OmniCastErrorCode.roomFull,
-        OmniCastErrorCode.forbiddenRoom,
-        OmniCastErrorCode.invalidRoomId,
-        OmniCastErrorCode.userBanned,
-        OmniCastErrorCode.unauthorized,
-        OmniCastErrorCode.tenantSuspended,
-        OmniCastErrorCode.serverDraining,
-      }.contains(code);
+    OmniCastErrorCode.tenantLimitExceeded,
+    OmniCastErrorCode.roomFull,
+    OmniCastErrorCode.forbiddenRoom,
+    OmniCastErrorCode.invalidRoomId,
+    OmniCastErrorCode.userBanned,
+    OmniCastErrorCode.unauthorized,
+    OmniCastErrorCode.tenantSuspended,
+    OmniCastErrorCode.serverDraining,
+    OmniCastErrorCode.nodeFull,
+  }.contains(code);
 
   static OmniCastErrorCode codeFromServer(String? serverCode) {
     switch (serverCode) {
@@ -119,12 +150,27 @@ class OmniCastError {
         return OmniCastErrorCode.forbiddenPublish;
       case 'forbidden_pk':
         return OmniCastErrorCode.forbiddenPk;
+      case 'pk_target_not_found':
+        return OmniCastErrorCode.pkTargetNotFound;
+      case 'pk_unavailable':
+        return OmniCastErrorCode.pkUnavailable;
       case 'invalid_room_id':
         return OmniCastErrorCode.invalidRoomId;
       case 'user_banned':
         return OmniCastErrorCode.userBanned;
       case 'rate_limited':
         return OmniCastErrorCode.rateLimited;
+      case 'metadata_invalid':
+        return OmniCastErrorCode.invalidMetadata;
+      case 'node_full':
+        return OmniCastErrorCode.nodeFull;
+      case 'gift_forbidden':
+        return OmniCastErrorCode.giftNotAllowed;
+      case 'invalid_gift':
+      case 'room_not_found':
+        return OmniCastErrorCode.invalidGift;
+      case 'gift_unavailable':
+        return OmniCastErrorCode.giftUnavailable;
       case 'seat_limit_reached':
         return OmniCastErrorCode.seatLimitReached;
       case 'not_in_room':
@@ -137,13 +183,17 @@ class OmniCastError {
     }
   }
 
-  /// Builds an error from a server `error` event. Returns null when [msg] is not an error event.
+  /// Builds an error from a server `error` or `gift_rejected` event. Returns null for any other event.
   static OmniCastError? fromSignaling(SignalingMessage msg) {
-    if (msg.event != 'error') return null;
-    final p = msg.payload is Map ? Map<String, dynamic>.from(msg.payload as Map) : <String, dynamic>{};
+    if (msg.event != 'error' && msg.event != 'gift_rejected') return null;
+    final p = msg.payload is Map
+        ? Map<String, dynamic>.from(msg.payload as Map)
+        : <String, dynamic>{};
 
     final serverCode = p['code'] is String ? p['code'] as String : null;
-    final status = p['status_code'] is num ? (p['status_code'] as num).toInt() : null;
+    final status = p['status_code'] is num
+        ? (p['status_code'] as num).toInt()
+        : null;
     final text = (p['message'] ?? p['error'] ?? '').toString();
 
     var code = codeFromServer(serverCode);
@@ -170,9 +220,18 @@ class OmniCastError {
   }
 
   /// Maps an HTTP status (REST or WebSocket handshake) and optional server body to an error.
-  static OmniCastError fromHttp(int status, {String? body, Map<String, dynamic>? json}) {
-    final serverCode = json?['code'] is String ? json!['code'] as String : null;
-    final text = (json?['error'] ?? json?['message'] ?? body ?? 'HTTP $status').toString();
+  static OmniCastError fromHttp(
+    int status, {
+    String? body,
+    Map<String, dynamic>? json,
+    Duration? retryAfter,
+  }) {
+    // `node_full` arrives as {"error": "node_full", "reason": "..."}; other codes as {"code": "..."}.
+    final serverCode = json?['code'] is String
+        ? json!['code'] as String
+        : (json?['error'] == 'node_full' ? 'node_full' : null);
+    final text = (json?['error'] ?? json?['message'] ?? body ?? 'HTTP $status')
+        .toString();
     var code = codeFromServer(serverCode);
     if (code == OmniCastErrorCode.unknown) {
       switch (status) {
@@ -203,6 +262,7 @@ class OmniCastError {
       limit: json?['limit'] is String ? json!['limit'] as String : null,
       statusCode: status,
       serverCode: serverCode,
+      retryAfter: retryAfter,
     );
   }
 
@@ -220,5 +280,6 @@ class OmniCastException implements Exception {
   String get message => error.message;
 
   @override
-  String toString() => 'OmniCastException: ${error.message} [${error.code.name}]';
+  String toString() =>
+      'OmniCastException: ${error.message} [${error.code.name}]';
 }

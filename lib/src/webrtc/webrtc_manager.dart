@@ -25,8 +25,15 @@ class WebRTCManager {
   bool _isNegotiating = false;
   bool _simulcastEnabled = false;
   bool _isDisposed = false;
+  bool _speakerphoneRequested = false;
   Timer? _iceDisconnectTimer;
+  Future<RTCPeerConnection>? _pcInit;
   late final WebRTCStatsMonitor _statsMonitor;
+
+  /// Video codec offered first when publishing: `'VP8'` (default, software encoder, most tolerant of packet loss) or
+  /// `'H264'` (hardware encoder on nearly every phone: noticeably less heat and battery use while publishing).
+  /// Anything the device or the server does not support falls back to the remaining codecs.
+  String preferredVideoCodec = 'VP8';
 
   final List<RTCIceCandidate> _queuedRemoteCandidates = [];
   Future<void>? _sdpQueue;
@@ -220,11 +227,22 @@ class WebRTCManager {
 
   /// Initializes a new [RTCPeerConnection] with standard configuration and sets up listeners.
   Future<RTCPeerConnection> initializePeerConnection() async {
-    if (_peerConnection != null) {
-      return _peerConnection!;
-    }
+    final existing = _peerConnection;
+    if (existing != null) return existing;
+    // Several callers can ask at once (audio, video and screen tracks are added independently): they must all get the
+    // same connection, not one each, or the extra ones leak with their sockets and threads.
+    return _pcInit ??= _createPeerConnection().whenComplete(() => _pcInit = null);
+  }
 
+  Future<RTCPeerConnection> _createPeerConnection() async {
     final pc = await createPeerConnection(rtcConfiguration);
+    if (_isDisposed) {
+      try {
+        await pc.close();
+        await pc.dispose();
+      } catch (_) {}
+      throw StateError('WebRTCManager is disposed');
+    }
     _peerConnection = pc;
 
     pc.onIceCandidate = (candidate) {
@@ -285,34 +303,42 @@ class WebRTCManager {
     };
 
     pc.onTrack = (RTCTrackEvent event) async {
-      OmniCastLogger.log(
-        '[WebRTCManager] onTrack: kind=${event.track.kind}, streams=${event.streams.length}, id=${event.track.id}',
-      );
-
+      // Runs as a fire-and-forget callback from the native layer: an exception here would be an unhandled async error.
       try {
-        event.track.enabled = true;
-      } catch (_) {}
+        OmniCastLogger.log(
+          '[WebRTCManager] onTrack: kind=${event.track.kind}, streams=${event.streams.length}, id=${event.track.id}',
+        );
 
-      if (event.track.kind == 'audio') {
         try {
-          await Helper.setSpeakerphoneOn(true);
+          event.track.enabled = !(event.track.kind == 'video' &&
+              mediaStreamManager.isRemoteVideoSuspended);
         } catch (_) {}
-      }
 
-      MediaStream stream;
-      if (event.streams.isNotEmpty) {
-        stream = event.streams.first;
-        if (!stream.getTracks().any((t) => t.id == event.track.id)) {
+        if (event.track.kind == 'audio' && !_speakerphoneRequested) {
+          _speakerphoneRequested = true;
           try {
-            await stream.addTrack(event.track);
+            await Helper.setSpeakerphoneOn(true);
           } catch (_) {}
         }
-      } else {
-        final streamId = 'stream_${event.track.kind}_${event.track.id}';
-        stream = await createLocalMediaStream(streamId);
-        await stream.addTrack(event.track);
+
+        MediaStream stream;
+        if (event.streams.isNotEmpty) {
+          stream = event.streams.first;
+          if (!stream.getTracks().any((t) => t.id == event.track.id)) {
+            try {
+              await stream.addTrack(event.track);
+            } catch (_) {}
+          }
+        } else {
+          final streamId = 'stream_${event.track.kind}_${event.track.id}';
+          stream = await createLocalMediaStream(streamId);
+          await stream.addTrack(event.track);
+        }
+        if (_isDisposed) return;
+        onRemoteTrack?.call(event.track, stream);
+      } catch (e) {
+        OmniCastLogger.error('[WebRTCManager] onTrack handling failed: $e');
       }
-      onRemoteTrack?.call(event.track, stream);
     };
 
     return pc;
@@ -392,6 +418,21 @@ class WebRTCManager {
           maxFramerate: 30,
         ),
       ];
+
+  /// The bitrate ceiling the app chose through [VideoParameters.maxBitrate] (for example a 240p battery-saver preset),
+  /// never above [fallback]. Without an explicit choice [fallback] applies.
+  int _userBitrateCap(int fallback) {
+    final chosen = mediaStreamManager.currentParameters.maxBitrate;
+    if (chosen == null || chosen <= 0) return fallback;
+    return chosen < fallback ? chosen : fallback;
+  }
+
+  /// The frame-rate ceiling the app chose through [VideoParameters.frameRate], never above [fallback].
+  int _userFrameRateCap(int fallback) {
+    final chosen = mediaStreamManager.currentParameters.frameRate;
+    if (chosen <= 0) return fallback;
+    return chosen < fallback ? chosen : fallback;
+  }
 
   Future<void> addLocalMediaTracks({bool enableSimulcast = false}) async {
     final pc = await initializePeerConnection();
@@ -504,11 +545,13 @@ class WebRTCManager {
                   a,
                   b,
                 ) {
+                  final preferred = preferredVideoCodec.toLowerCase();
                   final aMime = a.mimeType.toLowerCase();
                   final bMime = b.mimeType.toLowerCase();
-                  if (aMime.contains('vp8') && !bMime.contains('vp8'))
-                    return -1;
-                  if (!aMime.contains('vp8') && bMime.contains('vp8')) return 1;
+                  final aPref = aMime.contains(preferred);
+                  final bPref = bMime.contains(preferred);
+                  if (aPref && !bPref) return -1;
+                  if (!aPref && bPref) return 1;
                   return 0;
                 });
             await currentVideoTransceiver.setCodecPreferences(sortedCodecs);
@@ -532,12 +575,19 @@ class WebRTCManager {
             final params = videoSender.parameters;
             params.degradationPreference =
                 RTCDegradationPreference.MAINTAIN_FRAMERATE;
-            if (!_simulcastEnabled &&
-                params.encodings != null &&
-                params.encodings!.isNotEmpty) {
-              params.encodings![0].maxBitrate = 1200000;
-              params.encodings![0].minBitrate = 300000;
-              params.encodings![0].maxFramerate = 24;
+            if (params.encodings != null && params.encodings!.isNotEmpty) {
+              final cap = _userBitrateCap(1200000);
+              if (_simulcastEnabled) {
+                // Never raise a layer, only lower it to the caller's chosen ceiling.
+                for (final enc in params.encodings!) {
+                  final current = enc.maxBitrate;
+                  if (current == null || current > cap) enc.maxBitrate = cap;
+                }
+              } else {
+                params.encodings![0].maxBitrate = cap;
+                params.encodings![0].minBitrate = cap < 600000 ? cap ~/ 2 : 300000;
+                params.encodings![0].maxFramerate = _userFrameRateCap(24);
+              }
             }
             await videoSender.setParameters(params);
             OmniCastLogger.log(
@@ -639,23 +689,30 @@ class WebRTCManager {
       vSender ??= _videoSender;
       if (vSender == null) return;
 
+      final int seatMaxBitrate;
+      final int seatMinBitrate;
+      final int seatMaxFramerate;
+
+      if (occupiedSeatCount <= 1) {
+        seatMaxBitrate = 1200000;
+        seatMinBitrate = 300000;
+        seatMaxFramerate = 30;
+      } else if (occupiedSeatCount <= 4) {
+        seatMaxBitrate = 600000;
+        seatMinBitrate = 180000;
+        seatMaxFramerate = 24;
+      } else {
+        seatMaxBitrate = 350000;
+        seatMinBitrate = 120000;
+        seatMaxFramerate = 20;
+      }
       final int maxBitrate;
       final int minBitrate;
       final int maxFramerate;
 
-      if (occupiedSeatCount <= 1) {
-        maxBitrate = 1200000;
-        minBitrate = 300000;
-        maxFramerate = 30;
-      } else if (occupiedSeatCount <= 4) {
-        maxBitrate = 600000;
-        minBitrate = 180000;
-        maxFramerate = 24;
-      } else {
-        maxBitrate = 350000;
-        minBitrate = 120000;
-        maxFramerate = 20;
-      }
+      maxBitrate = _userBitrateCap(seatMaxBitrate);
+      minBitrate = seatMinBitrate < maxBitrate ? seatMinBitrate : maxBitrate ~/ 2;
+      maxFramerate = _userFrameRateCap(seatMaxFramerate);
 
       final params = vSender.parameters;
       if (params.encodings != null && params.encodings!.isNotEmpty) {
@@ -1240,6 +1297,7 @@ class WebRTCManager {
     _queuedRemoteCandidates.clear();
     _videoSender = null;
     _audioSender = null;
+    _speakerphoneRequested = false;
   }
 
   /// Disposes the PeerConnection, senders, and clears candidate queues.
