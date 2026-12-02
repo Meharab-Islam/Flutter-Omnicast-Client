@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/omnicast_client.dart';
 import '../models/room_models.dart';
 import 'omnicast_speaking_video_tile.dart';
+import 'omnicast_tile_reporter.dart';
 
 /// Inbuilt reactive live broadcasting canvas that automatically transitions between
 /// Fullscreen Solo, Multi-guest Co-Host, and TikTok-style 50/50 Split-Screen PK Battle
@@ -202,7 +203,8 @@ class OmniCastVideoCanvas extends StatelessWidget {
             ? client.media.isMicrophoneMuted
             : (client.state.isUserAudioMuted(userId) || seat.isMuted);
 
-        return OmniCastSpeakingVideoTile(
+        final tile = OmniCastSpeakingVideoTile(
+          key: ValueKey('canvas_tile_$userId'),
           userId: userId,
           trackId: userId,
           userName: seat.user?.displayName ?? 'Guest ${index + 1}',
@@ -212,6 +214,13 @@ class OmniCastVideoCanvas extends StatelessWidget {
           isMicMuted: isMicMuted,
           mirror: isLocal ? mirrorLocal : mirrorRemote,
           audioDetector: client.media.audioDetector,
+        );
+        // The server forwards a co-host's video only to clients that report the tile.
+        if (isLocal || seat.userId == null) return tile;
+        return OmniCastTileReporter(
+          mediaController: client.media,
+          userId: userId,
+          child: tile,
         );
       },
     );

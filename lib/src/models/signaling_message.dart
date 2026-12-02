@@ -19,12 +19,25 @@ class SignalingMessage {
   final String? targetUser;
   final dynamic payload;
 
+  /// Envelope-level identity fields the server stamps on presence events (`user_joined`). They are read from the
+  /// envelope only, never from the payload, which a relayed message could shape. Null when the envelope omits them.
+  final String? role;
+  final String? displayName;
+  final String? avatarUrl;
+
+  /// Envelope-level audience size (`total_viewers`), when the server attached one.
+  final int? totalViewers;
+
   const SignalingMessage({
     required this.event,
     required this.roomId,
     required this.userId,
     this.targetUser,
     this.payload,
+    this.role,
+    this.displayName,
+    this.avatarUrl,
+    this.totalViewers,
   });
 
   factory SignalingMessage.fromJson(Map<String, dynamic> json) {
@@ -54,6 +67,15 @@ class SignalingMessage {
       targetUser:
           json['target_user'] as String? ?? json['targetUser'] as String?,
       payload: finalPayload,
+      role: json['role'] is String ? json['role'] as String : null,
+      displayName: json['display_name'] is String
+          ? json['display_name'] as String
+          : null,
+      avatarUrl:
+          json['avatar_url'] is String ? json['avatar_url'] as String : null,
+      totalViewers: json['total_viewers'] is num
+          ? (json['total_viewers'] as num).toInt()
+          : null,
     );
   }
 
@@ -105,6 +127,9 @@ abstract final class SignalingEvents {
   static const String createRoom = 'create_room';
   static const String joinRoom = 'join_room';
   static const String publish = 'publish';
+
+  /// Asks the server to restart ICE on the existing PeerConnection (it answers with an offer).
+  static const String iceRestart = 'ice_restart';
   static const String leaveRoom = 'leave_room';
   static const String kickUser = 'kick_user';
   static const String ping = 'ping';

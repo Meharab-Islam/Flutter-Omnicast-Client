@@ -33,21 +33,37 @@ class MediaController with WidgetsBindingObserver {
   final bool _autoPauseOnBackground;
   bool _wasCameraEnabledBeforePause = false;
 
-  // Keyframe request throttling. The SFU answers a request with a room-wide PLI to the publisher, and a keyframe is
-  // 5-10x the size of a normal frame, so a burst of requests (several video tiles mounting at once) makes the host
-  // encode and upload a burst of keyframes that every viewer then downloads.
-  static const Duration minKeyframeInterval = Duration(milliseconds: 1500);
+  // Keyframe requests. The SFU answers each one with a PLI to ONE publisher (`target_user`), floors every encoder at
+  // 500 ms and accepts one request per second per client. A keyframe is 5-10x a normal frame, so requests are queued
+  // per publisher (a repeated request for the same publisher merges) and sent at most one per [minKeyframeInterval].
+  static const Duration minKeyframeInterval = Duration(milliseconds: 1100);
   DateTime? _lastKeyframeSentAt;
   Timer? _keyframeTimer;
-  String? _pendingKeyframeTarget;
-  bool _keyframePending = false;
+  final List<String> _keyframeQueue = [];
 
-  // Viewport batching (which remote tiles are on screen), sent to the SFU as one debounced `set_viewport` message.
+  // Viewport. The set of remote tiles that are on screen, sent as one debounced `set_viewport{visible_cohosts}`. It is
+  // the subscription set: the server forwards video for those co-hosts only (capped at its MAX_SUBSCRIBED_VIDEO), so
+  // the built-in stage widgets report each tile they lay out ([registerTile]) and the set follows the screen.
   static const Duration viewportDebounce = Duration(milliseconds: 250);
-  final Set<String> _visibleRemoteTracks = {};
-  final Set<String> _hiddenRemoteTracks = {};
+
+  /// A remote tile at or below this logical width asks for the low (`q`) simulcast layer.
+  static const double lowLayerMaxTileWidth = 360;
+
+  final Map<String, Map<Object, double?>> _tiles = {};
+  final Set<String> _trackerVisible = {};
+  final Set<String> _trackerHidden = {};
+  final Map<String, String> _tileLayerSent = {};
+  bool _viewportManaged = false;
+  bool _disposed = false;
+  bool _backgrounded = false;
+  String? _lastViewportSent;
   Timer? _viewportTimer;
   StreamSubscription? _reconnectSubscription;
+  StreamSubscription? _layerSubscription;
+
+  /// The layer the server reports having applied per publisher, from `layer_switched` (`user id` -> `q` / `h` / `f`).
+  final ValueNotifier<Map<String, String>> appliedLayersNotifier =
+      ValueNotifier<Map<String, String>>(const {});
 
   // Granular ValueNotifiers for headless UI reactivity
   final ValueNotifier<bool> isMicrophoneMutedNotifier = ValueNotifier<bool>(
@@ -92,9 +108,11 @@ class MediaController with WidgetsBindingObserver {
 
     _bindDynacastSignaling();
     _bindMediaStateSignaling();
-    // A new socket is a new server-side session view: tell it again which tiles are hidden.
+    _bindLayerSignaling();
+    // A new socket is a new server-side session view: tell it again which tiles are on screen.
     _reconnectSubscription = _signalingClient.onReconnected.listen((_) {
-      if (_hiddenRemoteTracks.isNotEmpty) _sendViewport();
+      _tileLayerSent.clear();
+      resendViewport();
     });
     _roomState.addListener(_onRoomStateChanged);
     if (_autoPauseOnBackground) {
@@ -107,7 +125,11 @@ class MediaController with WidgetsBindingObserver {
   }
 
   int _lastKnownSeatCount = 1;
+  bool _wasInRoom = false;
   void _onRoomStateChanged() {
+    final inRoom = _roomState.isInRoom;
+    if (_wasInRoom && !inRoom) _resetViewportState();
+    _wasInRoom = inRoom;
     final occupied = _roomState.occupiedSeatsCount;
     if (occupied != _lastKnownSeatCount) {
       _lastKnownSeatCount = occupied;
@@ -168,6 +190,9 @@ class MediaController with WidgetsBindingObserver {
 
     if (toBackground) {
       _mediaStreamManager.setRemoteVideoSuspended(true);
+      // Stop the server forwarding video that nobody can see (the audio keeps playing).
+      _backgrounded = true;
+      _flushViewport();
       if (isCameraEnabled) {
         _wasCameraEnabledBeforePause = true;
         OmniCastLogger.log(
@@ -178,8 +203,13 @@ class MediaController with WidgetsBindingObserver {
     } else if (toForeground) {
       if (_mediaStreamManager.isRemoteVideoSuspended) {
         _mediaStreamManager.setRemoteVideoSuspended(false);
-        // Video that was switched off needs a fresh keyframe to show something right away.
-        requestKeyframe();
+      }
+      if (_backgrounded) {
+        _backgrounded = false;
+        // Restore the subscription set, then ask each publisher that is shown again for ONE keyframe (never a
+        // room-wide PLI): the server forwards video from the next keyframe on.
+        _flushViewport(force: true);
+        _requestKeyframesForShownPublishers();
       }
       if (_wasCameraEnabledBeforePause) {
         _wasCameraEnabledBeforePause = false;
@@ -493,25 +523,18 @@ class MediaController with WidgetsBindingObserver {
     await _mediaStreamManager.switchCamera();
   }
 
-  /// Sets the preferred simulcast layer subscription: `'f'` (high), `'h'` (medium), `'q'` (low).
+  /// Sets the preferred simulcast layer subscription: `'f'` (high), `'h'` (medium), `'q'` (low). Without a
+  /// [targetUserId] the host's layer is switched; with one, that co-host's.
   void setSimulcastLayer(String layer, {String? targetUserId}) {
     if (_roomState.isAudioOnly) return;
-    if (layer != 'f' && layer != 'h' && layer != 'q') {
+    if (!_isLayer(layer)) {
       OmniCastLogger.error(
         '[MediaController] Invalid simulcast layer: $layer (expected f, h, or q)',
       );
       return;
     }
     simulcastLayerNotifier.value = layer;
-    _signalingClient.send(
-      SignalingMessage(
-        event: 'request_layer',
-        roomId: '',
-        userId: '',
-        targetUser: targetUserId,
-        payload: {'layer': layer},
-      ),
-    );
+    _sendRequestLayer(layer, targetUserId);
   }
 
   /// Enables or disables adaptive streaming bandwidth management for viewers.
@@ -521,14 +544,7 @@ class MediaController with WidgetsBindingObserver {
   void enableAdaptiveStreaming(bool enable) {
     _adaptiveStreamingEnabled = enable;
     if (_roomState.isAudioOnly) return;
-    _signalingClient.send(
-      SignalingMessage(
-        event: 'request_layer',
-        roomId: '',
-        userId: '',
-        payload: {'layer': enable ? 'auto' : simulcastLayerNotifier.value},
-      ),
-    );
+    _sendRequestLayer(enable ? 'auto' : simulcastLayerNotifier.value, null);
   }
 
   /// Enables or disables Dynacast smart publisher layer muting.
@@ -547,85 +563,219 @@ class MediaController with WidgetsBindingObserver {
     required String layer,
   }) {
     if (_roomState.isAudioOnly) return;
-    if (layer != 'f' && layer != 'h' && layer != 'q') return;
+    if (!_isLayer(layer)) return;
+    _sendRequestLayer(layer, targetUserId);
+  }
 
+  static bool _isLayer(String layer) => layer == 'f' || layer == 'h' || layer == 'q';
+
+  /// `request_layer{payload:{layer, rid, target_user}}`: the engine reads the target from the payload, and answers with
+  /// `layer_switched`.
+  void _sendRequestLayer(String layer, String? targetUserId) {
     _signalingClient.send(
       SignalingMessage(
         event: 'request_layer',
-        roomId: '',
-        userId: '',
-        targetUser: targetUserId,
-        payload: {'layer': layer},
+        roomId: _roomState.roomId ?? '',
+        userId: _roomState.userId ?? '',
+        payload: {
+          'layer': layer,
+          'rid': layer,
+          if (targetUserId != null && targetUserId.isNotEmpty) 'target_user': targetUserId,
+        },
       ),
     );
   }
 
-  /// Tells the SFU which remote tiles are currently on screen.
-  ///
-  /// Calls are cheap: only a real change schedules a message, and changes within [viewportDebounce] are merged into a
-  /// single `set_viewport` carrying the full visible list (the server keeps a whitelist per viewer; the host is always
-  /// visible). [OmniCastNativeViewportTracker] calls this for every item on every scroll tick, which used to send one
-  /// message per item per tick.
-  void setRemoteTrackVisibility(String targetUserId, bool isVisible) {
-    if (!_dynacastEnabled || _roomState.isAudioOnly || targetUserId.isEmpty) {
-      return;
-    }
-    final bool changed;
-    if (isVisible) {
-      changed = _hiddenRemoteTracks.remove(targetUserId) |
-          _visibleRemoteTracks.add(targetUserId);
-    } else {
-      changed = _visibleRemoteTracks.remove(targetUserId) |
-          _hiddenRemoteTracks.add(targetUserId);
-    }
-    if (!changed) return;
-    _viewportTimer?.cancel();
-    _viewportTimer = Timer(viewportDebounce, _sendViewport);
+  /// The server confirms each layer switch with `layer_switched{target_user, layer, requested, status}`: keep what it
+  /// applied so the UI can show the real quality.
+  void _bindLayerSignaling() {
+    _layerSubscription = _signalingClient.onMessage.listen((msg) {
+      if (msg.event != 'layer_switched' || msg.payload is! Map) return;
+      final payload = Map<String, dynamic>.from(msg.payload as Map);
+      final layer = payload['layer']?.toString() ?? '';
+      if (!_isLayer(layer)) return; // unsupported_target carries no layer
+      final target = payload['target_user']?.toString() ?? '';
+      final who = target.isNotEmpty ? target : (_roomState.hostId ?? 'host');
+      appliedLayersNotifier.value = Map.unmodifiable({
+        ...appliedLayersNotifier.value,
+        who: layer,
+      });
+    });
   }
 
-  void _sendViewport() {
+  // ---------------------------------------------------------------------------------------------------------------
+  // Viewport (subscription set)
+  // ---------------------------------------------------------------------------------------------------------------
+
+  /// Reports that a video tile for [userId] is on screen. [owner] identifies the tile (its `State`), so two tiles for one
+  /// user are counted separately and each must be released with [unregisterTile]. [width] is its logical width: a tile
+  /// at or below [lowLayerMaxTileWidth] asks the server for the low layer.
+  ///
+  /// The built-in stage widgets call this for every tile they lay out; a custom UI that draws its own tiles should do the
+  /// same (or call [setRemoteTrackVisibility]). Once any tile has been reported the viewport is managed by the SDK: the
+  /// server subscribes this client only to the reported co-hosts.
+  void registerTile(String userId, Object owner, {double? width}) {
+    if (_disposed || userId.isEmpty || _roomState.isAudioOnly) return;
+    _viewportManaged = true;
+    final owners = _tiles.putIfAbsent(userId, () => {});
+    final changed = !owners.containsKey(owner) || owners[owner] != width;
+    owners[owner] = width;
+    if (changed) _scheduleViewport();
+  }
+
+  /// Reports that the tile [owner] registered for [userId] is gone (unmounted).
+  void unregisterTile(String userId, Object owner) {
+    if (_disposed) return;
+    final owners = _tiles[userId];
+    if (owners == null || !owners.containsKey(owner)) return;
+    owners.remove(owner);
+    if (owners.isEmpty) {
+      _tiles.remove(userId);
+      _tileLayerSent.remove(userId);
+    }
+    _scheduleViewport();
+  }
+
+  /// Tells the SFU which remote tiles are currently on screen (scroll tracking).
+  ///
+  /// Calls are cheap: only a real change schedules a message, and changes within [viewportDebounce] are merged into a
+  /// single `set_viewport`. [OmniCastNativeViewportTracker] calls this for every item on every scroll tick.
+  void setRemoteTrackVisibility(String targetUserId, bool isVisible) {
+    if (_disposed || _roomState.isAudioOnly || targetUserId.isEmpty) return;
+    _viewportManaged = true;
+    final bool changed;
+    if (isVisible) {
+      changed = _trackerHidden.remove(targetUserId) | _trackerVisible.add(targetUserId);
+    } else {
+      changed = _trackerVisible.remove(targetUserId) | _trackerHidden.add(targetUserId);
+    }
+    if (changed) _scheduleViewport();
+  }
+
+  /// The co-hosts the viewport currently names (the host is always forwarded and never listed).
+  List<String> get visibleRemoteTracks => _computeViewport();
+
+  List<String> _computeViewport() {
+    if (!_viewportManaged) return const [];
+    final self = _roomState.userId;
+    final host = _roomState.hostId;
+    final ids = <String>{
+      for (final id in _tiles.keys)
+        if (!_trackerHidden.contains(id)) id,
+      ..._trackerVisible,
+    }..removeWhere((id) => id.isEmpty || id == self || id == host || id == 'host' || id == 'local');
+    return ids.toList()..sort();
+  }
+
+  void _scheduleViewport() {
+    // Without a socket there is nothing to send; the join and every reconnect send the viewport themselves.
+    if (_disposed || !_signalingClient.isConnected) return;
+    _viewportTimer?.cancel();
+    _viewportTimer = Timer(viewportDebounce, _flushViewport);
+  }
+
+  /// Sends the current viewport again even if it did not change: after the join, after every renegotiation, after a
+  /// reconnect (a new socket is a new server-side view).
+  void resendViewport() {
+    _flushViewport(force: true);
+  }
+
+  void _flushViewport({bool force = false}) {
     _viewportTimer?.cancel();
     _viewportTimer = null;
-    if (_hiddenRemoteTracks.isEmpty && _visibleRemoteTracks.isEmpty) return;
-    if (!_signalingClient.isConnected) return;
-    // An empty whitelist means "everything" to the server, so when every tile is hidden the host (always forwarded)
-    // stands in to keep the whitelist non-empty.
-    final visible = _hiddenRemoteTracks.isEmpty
-        ? const <String>[]
-        : (_visibleRemoteTracks.isEmpty
-              ? const <String>['host']
-              : _visibleRemoteTracks.toList());
+    _sendTileLayers();
+    if (!_signalingClient.isConnected || !_roomState.isInRoom) return;
+    // Nothing was ever reported and nothing was sent: the choice stays with the server (its default set).
+    if (!_viewportManaged && !_backgrounded && _lastViewportSent == null) return;
+    // The wire has no "nothing": an empty list resets to the server's default set. When no co-host is wanted (the app is
+    // in the background, or every tile is hidden) the host's id stands in, which names no co-host.
+    final computed = _backgrounded ? const <String>[] : _computeViewport();
+    final visible = computed.isEmpty && (_backgrounded || _viewportManaged)
+        ? <String>[_roomState.hostId ?? 'host']
+        : computed;
+    final key = visible.join('\u0000');
+    if (!force && key == _lastViewportSent) return;
+    _lastViewportSent = key;
     _signalingClient.send(
       SignalingMessage(
         event: 'set_viewport',
         roomId: _roomState.roomId ?? '',
         userId: _roomState.userId ?? '',
-        payload: {'visible_speakers': visible},
+        payload: {'visible_cohosts': visible},
       ),
     );
   }
 
-  /// Asks the SFU for an immediate keyframe (PLI) so a newly shown video renders without waiting for the next one.
+  /// A tile at or below [lowLayerMaxTileWidth] gets the low layer; a bigger one goes back to the server's choice.
+  void _sendTileLayers() {
+    if (_roomState.isAudioOnly || !_adaptiveStreamingEnabled || !_signalingClient.isConnected) return;
+    for (final entry in _tiles.entries) {
+      final widths = entry.value.values.whereType<double>();
+      if (widths.isEmpty) continue;
+      final widest = widths.reduce((a, b) => a > b ? a : b);
+      final want = widest <= lowLayerMaxTileWidth ? 'q' : 'auto';
+      final sent = _tileLayerSent[entry.key];
+      if (sent == want || (sent == null && want == 'auto')) continue;
+      _tileLayerSent[entry.key] = want;
+      _sendRequestLayer(want, entry.key);
+    }
+  }
+
+  void _resetViewportState() {
+    _viewportTimer?.cancel();
+    _viewportTimer = null;
+    _keyframeTimer?.cancel();
+    _keyframeTimer = null;
+    _keyframeQueue.clear();
+    _tiles.clear();
+    _trackerVisible.clear();
+    _trackerHidden.clear();
+    _tileLayerSent.clear();
+    _viewportManaged = false;
+    _backgrounded = false;
+    _lastViewportSent = null;
+    if (appliedLayersNotifier.value.isNotEmpty) {
+      appliedLayersNotifier.value = const {};
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Keyframes
+  // ---------------------------------------------------------------------------------------------------------------
+
+  /// Asks the SFU for a keyframe of ONE publisher ([targetUserId], or the host's default when null) so a newly shown
+  /// video renders without waiting for the next one. The server never turns this into a room-wide PLI.
   ///
-  /// Requests are rate limited to one per [minKeyframeInterval]: the SFU forwards each one to the publisher for the
-  /// whole room, so requests that arrive faster are merged into a single trailing request instead of being dropped.
+  /// Requests are queued per publisher and sent at most one per [minKeyframeInterval]; a repeated request for a
+  /// publisher already waiting merges into it.
   void requestKeyframe({String? targetUserId}) {
     if (!_signalingClient.isConnected || !_roomState.isInRoom) return;
-    final now = DateTime.now();
+    final key = targetUserId ?? '';
+    if (!_keyframeQueue.contains(key)) _keyframeQueue.add(key);
+    _drainKeyframes();
+  }
+
+  void _drainKeyframes() {
+    if (_keyframeQueue.isEmpty || _keyframeTimer != null) return;
     final last = _lastKeyframeSentAt;
-    if (last == null || now.difference(last) >= minKeyframeInterval) {
-      _sendKeyframeRequest(targetUserId);
+    final wait = last == null
+        ? Duration.zero
+        : minKeyframeInterval - DateTime.now().difference(last);
+    if (wait > Duration.zero) {
+      _keyframeTimer = Timer(wait, () {
+        _keyframeTimer = null;
+        _drainKeyframes();
+      });
       return;
     }
-    _pendingKeyframeTarget = targetUserId ?? _pendingKeyframeTarget;
-    if (_keyframePending) return;
-    _keyframePending = true;
-    _keyframeTimer = Timer(minKeyframeInterval - now.difference(last), () {
-      _keyframePending = false;
-      final target = _pendingKeyframeTarget;
-      _pendingKeyframeTarget = null;
-      requestKeyframe(targetUserId: target);
-    });
+    final key = _keyframeQueue.removeAt(0);
+    _sendKeyframeRequest(key.isEmpty ? null : key);
+    if (_keyframeQueue.isNotEmpty) {
+      _keyframeTimer = Timer(minKeyframeInterval, () {
+        _keyframeTimer = null;
+        _drainKeyframes();
+      });
+    }
   }
 
   void _sendKeyframeRequest(String? targetUserId) {
@@ -635,9 +785,18 @@ class MediaController with WidgetsBindingObserver {
         event: 'request_keyframe',
         roomId: _roomState.roomId ?? '',
         userId: _roomState.userId ?? '',
-        payload: {'target_user': targetUserId},
+        payload: {'target_user': ?targetUserId},
       ),
     );
+  }
+
+  /// After the app returns to the foreground: one targeted keyframe request for the host and each co-host on screen.
+  void _requestKeyframesForShownPublishers() {
+    final host = _roomState.hostId;
+    requestKeyframe(targetUserId: host != null && host.isNotEmpty ? host : null);
+    for (final id in _computeViewport()) {
+      requestKeyframe(targetUserId: id);
+    }
   }
 
   /// Built-in hardware permission requester for Camera and Microphone.
@@ -674,6 +833,7 @@ class MediaController with WidgetsBindingObserver {
 
   /// Disposes internal listeners, observers, and atomic notifiers.
   void dispose() {
+    _disposed = true;
     _roomState.removeListener(_onRoomStateChanged);
     if (_autoPauseOnBackground) {
       try {
@@ -683,8 +843,10 @@ class MediaController with WidgetsBindingObserver {
     _dynacastSubscription?.cancel();
     _mediaStateSubscription?.cancel();
     _reconnectSubscription?.cancel();
+    _layerSubscription?.cancel();
     _keyframeTimer?.cancel();
     _viewportTimer?.cancel();
+    appliedLayersNotifier.dispose();
     _audioLevelDetector.dispose();
     isMicrophoneMutedNotifier.dispose();
     isCameraEnabledNotifier.dispose();

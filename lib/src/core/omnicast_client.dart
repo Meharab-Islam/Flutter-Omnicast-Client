@@ -793,31 +793,42 @@ class OmniCastClient {
     Duration timeout = const Duration(seconds: 5),
   }) => _api.getRoom(roomId, timeout: timeout);
 
-  /// Fallback after a reconnect that the server could not resume: re-enters the room with an ICE-restart offer.
+  /// Tells the SDK the device's network changed (Wi-Fi to cellular, airplane mode off, VPN switched): the signaling
+  /// socket is replaced at once instead of waiting for the silence timeout. Call it from your connectivity listener.
+  void notifyNetworkChanged() => _signalingClient.notifyNetworkChanged();
+
+  /// The users seated at the last seat update, to tell which seats were vacated (see [_releaseVacatedSeats]).
+  Set<String> _previousSeatedUsers = const {};
+
+  /// A seat that was held and no longer is: that user's video (and screen share) is released, not kept until the next
+  /// room. The host and the PK opponent are not seat holders.
+  void _releaseVacatedSeats() {
+    final now = <String>{
+      for (final seat in _seatManager.activeSeatsNotifier.value)
+        if (seat.isOccupied) seat.userId!,
+    };
+    final vacated = _previousSeatedUsers.difference(now);
+    _previousSeatedUsers = now;
+    final protected = {
+      _roomState.userId,
+      _roomState.hostId,
+      _roomState.activePK?.opponentUserId,
+    };
+    for (final id in vacated) {
+      if (protected.contains(id)) continue;
+      unawaited(_mediaStreamManager.removeRemoteUser(id));
+    }
+  }
+
+  /// Fallback after a reconnect that the server could not resume: re-enters the room with an ICE-restart offer, using
+  /// the message that fits the role (host: create, co-host: publish, viewer: join).
   Future<void> _rejoinAfterReconnect() async {
     if (!_roomState.isInRoom) return;
     OmniCastLogger.log(
-      '[OmniCastClient] Network restored & Signaling reconnected! Restoring session & triggering ICE restart for room: ${_roomState.roomId}',
+      '[OmniCastClient] Network restored & Signaling reconnected! Restoring session for room: ${_roomState.roomId}',
     );
     try {
-      final restartOffer = await _webRTCManager.createIceRestartOffer();
-      final eventName = _roomState.isHost
-          ? SignalingEvents.createRoom
-          : SignalingEvents.joinRoom;
-      _signalingClient.send(
-        SignalingMessage(
-          event: eventName,
-          roomId: _roomState.roomId!,
-          userId: _roomState.userId!,
-          payload: {
-            'token': _signalingClient.token,
-            'sdp': restartOffer.sdp,
-            'type': restartOffer.type,
-            'reconnect': true,
-            'ice_restart': true,
-          },
-        ),
-      );
+      await _roomManager.reestablishSession();
     } catch (e) {
       OmniCastLogger.error(
         '[OmniCastClient] Auto-reconnect session recovery error: $e',
@@ -846,6 +857,9 @@ class OmniCastClient {
         );
       }
     };
+
+    // 1.0 Glare: our pending offer was rolled back to answer the server's; send a new one.
+    _webRTCManager.onOwnOfferRolledBack = _roomManager.resendOwnOffer;
 
     // 1.1 WebRTC ICE Disconnection Auto-Recovery & Seamless Network Handoff (1-2s trigger)
     _webRTCManager.onIceRestartNeeded = () async {
@@ -881,39 +895,7 @@ class OmniCastClient {
         OmniCastLogger.log(
           '[OmniCastClient] Requesting seamless ICE Restart from SFU...',
         );
-        try {
-          final restartOffer = await _webRTCManager.createIceRestartOffer();
-          if (_isDisposed || !_roomState.isInRoom) return;
-          final eventName = _roomState.isHost
-              ? SignalingEvents.createRoom
-              : SignalingEvents.joinRoom;
-          _signalingClient.send(
-            SignalingMessage(
-              event: eventName,
-              roomId: rId,
-              userId: uId,
-              payload: {
-                'token': _signalingClient.token,
-                'sdp': restartOffer.sdp,
-                'type': restartOffer.type,
-                'ice_restart': true,
-                'reconnect': true,
-              },
-            ),
-          );
-        } catch (e) {
-          OmniCastLogger.error(
-            '[OmniCastClient] Fallback to ice_restart_request: $e',
-          );
-          if (_isDisposed) return;
-          _signalingClient.send(
-            SignalingMessage(
-              event: 'ice_restart_request',
-              roomId: rId,
-              userId: uId,
-            ),
-          );
-        }
+        await _roomManager.requestICERestart();
       } finally {
         _iceRestartInFlight = false;
       }
@@ -957,31 +939,29 @@ class OmniCastClient {
         '[OmniCastClient] onRemoteTrack: trackId=$trackId, streamId=$streamId, hostId=$hostId',
       );
 
-      // Extract numeric ID from streamId/trackId if available (e.g., 3319 from 3319_Softin Global)
-      final streamNumMatch = RegExp(r'\d+').firstMatch(streamId)?.group(0);
-      if (streamNumMatch != null && streamNumMatch.isNotEmpty) {
-        _mediaStreamManager.registerAlias('user_$streamNumMatch', streamId);
-        _mediaStreamManager.registerAlias(streamNumMatch, streamId);
-      }
-
-      // 1. Identify if this track belongs to an explicit co-host or stage seated user
+      // 1. Identify whose track this is. The engine's `streams` map is the authority; without it the wire id is matched
+      // against the users known to be on stage, by exact id or by the engine's sanitized form.
       String? matchedUserId;
       bool isCoHostTrack = false;
 
+      final knownOwner = _mediaStreamManager.streamOwner(streamId);
+      final stageUserIds = <String>[
+        for (final seat in _roomState.activeSeats)
+          if (seat.isOccupied && seat.seatIndex > 0) seat.userId!,
+      ];
+      final seatedOwner = MediaStreamManager.matchWireId(streamId, stageUserIds);
       final bool isExplicitCoHost =
+          knownOwner != null ||
           trackId.startsWith('cohost_') ||
           streamId.startsWith('cohost_') ||
           trackId.startsWith('pk-') ||
           streamId.startsWith('pk-') ||
-          (_roomState.activeSeats.any(
-            (s) =>
-                s.isOccupied &&
-                s.seatIndex > 0 &&
-                s.userId != null &&
-                (s.userId == streamId || s.userId == trackId),
-          ));
+          seatedOwner != null;
 
-      if (trackId.startsWith('cohost_') || streamId.startsWith('cohost_')) {
+      if (knownOwner != null) {
+        isCoHostTrack = true;
+        matchedUserId = knownOwner;
+      } else if (trackId.startsWith('cohost_') || streamId.startsWith('cohost_')) {
         isCoHostTrack = true;
         final raw = trackId.startsWith('cohost_') ? trackId : streamId;
 
@@ -1006,7 +986,8 @@ class OmniCastClient {
           );
         }
 
-        matchedUserId = extracted;
+        matchedUserId =
+            MediaStreamManager.matchWireId(extracted, stageUserIds) ?? extracted;
       } else if (trackId.startsWith('pk-') || streamId.startsWith('pk-')) {
         isCoHostTrack = true;
         // The server names the opponent host's media `pk-<hostId>` (video) and `pk-<hostId>-audio`, both in the
@@ -1022,7 +1003,7 @@ class OmniCastClient {
         );
       } else if (isExplicitCoHost) {
         isCoHostTrack = true;
-        matchedUserId = streamId;
+        matchedUserId = seatedOwner ?? streamId;
       } else {
         // Default: Any primary incoming track from server SFU is the Host Track
         isCoHostTrack = false;
@@ -1048,7 +1029,7 @@ class OmniCastClient {
         OmniCastLogger.log(
           '[OmniCastClient] Attached remote screen share stream for $screenUserId',
         );
-        _mediaController.requestKeyframe();
+        _mediaController.requestKeyframe(targetUserId: screenUserId);
         return;
       }
 
@@ -1080,14 +1061,6 @@ class OmniCastClient {
         _mediaStreamManager.registerAlias(trackId, targetHost);
         _mediaStreamManager.registerAlias(trackId, 'host');
 
-        final hostNum = RegExp(r'\d+').firstMatch(targetHost)?.group(0);
-        if (hostNum != null && hostNum.isNotEmpty) {
-          _mediaStreamManager.registerAlias('user_$hostNum', targetHost);
-          _mediaStreamManager.registerAlias(hostNum, targetHost);
-          _mediaStreamManager.registerAlias('user_$hostNum', 'host');
-          _mediaStreamManager.registerAlias(hostNum, 'host');
-        }
-
         await _mediaStreamManager.attachRemoteStream(targetHost, stream);
         await _mediaStreamManager.attachRemoteStream('host', stream);
         if (streamId != targetHost && streamId != 'host') {
@@ -1109,26 +1082,13 @@ class OmniCastClient {
         final coHostUser = matchedUserId ?? streamId;
         _mediaStreamManager.registerAlias(coHostUser, streamId);
         _mediaStreamManager.registerAlias(streamId, coHostUser);
-        final coHostNum = RegExp(r'\d+').firstMatch(coHostUser)?.group(0);
-        if (coHostNum != null && coHostNum.isNotEmpty) {
-          _mediaStreamManager.registerAlias('user_$coHostNum', coHostUser);
-          _mediaStreamManager.registerAlias(coHostNum, coHostUser);
-          _mediaStreamManager.registerAlias('user_$coHostNum', streamId);
-          _mediaStreamManager.registerAlias(coHostNum, streamId);
-        }
-
-        // Match against active seated users to create cross-aliases
+        // A seat held by this user (or by the user whose sanitized id is this wire id) shares the renderer.
         for (final seat in _roomState.activeSeats) {
           final sUser = seat.userId;
-          if (sUser != null && sUser.isNotEmpty) {
-            final sNum = RegExp(r'\d+').firstMatch(sUser)?.group(0);
-            if (sUser == coHostUser ||
-                sUser == streamId ||
-                (coHostNum != null && sNum != null && sNum == coHostNum)) {
-              _mediaStreamManager.registerAlias(sUser, coHostUser);
-              _mediaStreamManager.registerAlias(coHostUser, sUser);
-              _roomState.addActiveRemoteUser(sUser);
-            }
+          if (sUser != null && sUser.isNotEmpty && (sUser == coHostUser || sUser == streamId)) {
+            _mediaStreamManager.registerAlias(sUser, coHostUser);
+            _mediaStreamManager.registerAlias(coHostUser, sUser);
+            _roomState.addActiveRemoteUser(sUser);
           }
         }
 
@@ -1139,7 +1099,6 @@ class OmniCastClient {
           _roomState.updateUserMediaState(coHostUser, isCameraOff: false);
           _roomState.updateUserMediaState(streamId, isCameraOff: false);
           _mediaController.requestKeyframe(targetUserId: coHostUser);
-          _mediaController.requestKeyframe();
         } else if (track.kind == 'audio') {
           _roomState.updateUserMediaState(coHostUser, isMuted: false);
           _roomState.updateUserMediaState(streamId, isMuted: false);
@@ -1163,6 +1122,8 @@ class OmniCastClient {
         try {
           if (msg.payload != null) {
             await _webRTCManager.handleRemoteAnswer(msg.payload);
+            // The join (or a publish) completed: the server now knows this client, so tell it what is on screen.
+            _mediaController.resendViewport();
           }
         } catch (e, stack) {
           OmniCastLogger.error(
@@ -1189,6 +1150,8 @@ class OmniCastClient {
                 payload: {'sdp': answer.sdp, 'type': answer.type},
               ),
             );
+            // The server renegotiated: tell it again which tiles are on screen.
+            _mediaController.resendViewport();
           }
         } catch (e, stack) {
           OmniCastLogger.error(
@@ -1213,34 +1176,28 @@ class OmniCastClient {
       }),
     );
 
-    // 7. Room Info Sync (Late-join hydration)
-    _subscriptions.add(
-      _signalingClient.onRoomInfoSync.listen((msg) {
-        if (msg.payload is Map<String, dynamic>) {
-          _roomState.syncRoomInfo(msg.payload as Map<String, dynamic>);
-        }
-      }),
-    );
+    // 7. Room info and viewer counts are applied by one owner, RoomManager (`room_info_sync`, `presence_update`,
+    // `viewer_update`), so the same snapshot is never applied twice or by two different rules.
 
-    // 8. Viewer Updates
+    // 8. The server tells which stream carries whose video: keep that mapping, and drop a user's renderers when they
+    // leave the stage.
     _subscriptions.add(
-      _signalingClient.onViewerUpdate.listen((msg) {
-        if (msg.payload is Map<String, dynamic>) {
-          final payload = msg.payload as Map<String, dynamic>;
-          final count =
-              (payload['viewers_count'] as num?)?.toInt() ??
-              (payload['viewer_count'] as num?)?.toInt() ??
-              0;
-          List<Participant>? viewersList;
-          if (payload['viewers'] is List) {
-            viewersList = (payload['viewers'] as List)
-                .map((e) => Participant.fromJson(e as Map<String, dynamic>))
-                .toList();
+      _signalingClient.onMessage.listen((msg) {
+        if (msg.event == 'cohost_left') {
+          final left = msg.userId;
+          if (left.isNotEmpty && left != _roomState.userId && left != _roomState.hostId) {
+            unawaited(_mediaStreamManager.removeRemoteUser(left));
           }
-          _roomState.updateViewers(count: count, viewersList: viewersList);
         }
       }),
     );
+    _seatManager.activeSeatsNotifier.addListener(_releaseVacatedSeats);
+    _webRTCManager.onRemoteTrackRemoved = (track, stream) {
+      final owner = _mediaStreamManager.streamOwner(stream.id);
+      if (owner != null && stream.getTracks().isEmpty) {
+        unawaited(_mediaStreamManager.removeRemoteUser(owner));
+      }
+    };
 
     // 9. Real-Time Chat
     _subscriptions.add(
@@ -1282,6 +1239,7 @@ class OmniCastClient {
     stopWatchingRooms();
     _liveRoomsNotifier.dispose();
 
+    _seatManager.activeSeatsNotifier.removeListener(_releaseVacatedSeats);
     _roomManager.dispose();
     _mediaController.dispose();
     _seatManager.dispose();

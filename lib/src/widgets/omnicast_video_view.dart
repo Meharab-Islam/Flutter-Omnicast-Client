@@ -71,7 +71,21 @@ class _OmniCastVideoViewState extends State<OmniCastVideoView> {
     super.initState();
     _isMounted = true;
     widget.mediaStreamManager.addListener(_onStreamManagerChanged);
+    _registerTile();
     _initializeLazyRenderer();
+  }
+
+  /// With a [MediaController], this view is a remote tile on screen: report it so the server subscribes to its video.
+  void _registerTile() {
+    final id = widget.userId;
+    if (_isLocal || id == null) return;
+    widget.mediaController?.registerTile(id, this);
+  }
+
+  void _unregisterTile(OmniCastVideoView view) {
+    final id = view.userId;
+    if (id == null || id == 'local') return;
+    view.mediaController?.unregisterTile(id, this);
   }
 
   @override
@@ -80,6 +94,11 @@ class _OmniCastVideoViewState extends State<OmniCastVideoView> {
     if (oldWidget.mediaStreamManager != widget.mediaStreamManager) {
       oldWidget.mediaStreamManager.removeListener(_onStreamManagerChanged);
       widget.mediaStreamManager.addListener(_onStreamManagerChanged);
+    }
+    if (oldWidget.userId != widget.userId ||
+        !identical(oldWidget.mediaController, widget.mediaController)) {
+      _unregisterTile(oldWidget);
+      _registerTile();
     }
     if (oldWidget.userId != widget.userId) {
       // A different participant: drop the old renderer and the layer/keyframe bookkeeping that belonged to them, then
@@ -126,7 +145,7 @@ class _OmniCastVideoViewState extends State<OmniCastVideoView> {
       }
     }
 
-    // One keyframe request per newly shown stream, not one per notification (the SFU turns each into a room-wide PLI).
+    // One keyframe request per newly shown stream, not one per notification (each is a keyframe the publisher encodes).
     if (!isLocal &&
         targetStream != null &&
         !identical(_lastKeyframeStream, targetStream) &&
@@ -207,6 +226,7 @@ class _OmniCastVideoViewState extends State<OmniCastVideoView> {
   @override
   void dispose() {
     _isMounted = false;
+    _unregisterTile(widget);
     widget.mediaStreamManager.removeListener(_onStreamManagerChanged);
     super.dispose();
   }

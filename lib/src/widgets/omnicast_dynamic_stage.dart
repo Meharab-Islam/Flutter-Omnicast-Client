@@ -4,6 +4,8 @@ import '../core/omnicast_client.dart';
 import '../models/seat_models.dart';
 import '../models/room_models.dart';
 import 'omnicast_speaking_video_tile.dart';
+import 'omnicast_tile_reporter.dart';
+import 'selective_rebuild.dart';
 
 /// Represents a rendered slot on the dynamic stage.
 class DynamicStageSlot {
@@ -67,7 +69,7 @@ class OmniCastDynamicStage extends StatelessWidget {
   Widget build(BuildContext context) {
     // The room state also changes for every chat message, gift and viewer join. The stage only depends on who is on it,
     // so it rebuilds (and re-lays-out its video tiles) only when the computed slots actually change.
-    return _SelectiveRebuild<_StageModel>(
+    return SelectiveRebuild<_StageModel>(
       listenable: Listenable.merge([
         client.state,
         client.seats.activeSeatsNotifier,
@@ -364,22 +366,38 @@ class OmniCastDynamicStage extends StatelessWidget {
     );
   }
 
+  /// Reports a remote slot's tile to the media controller, which turns the reported tiles into the server-side
+  /// subscription set (`set_viewport`). The local user's own preview is not subscribed to anything.
+  Widget _reportTile(DynamicStageSlot slot, Widget tile) {
+    if (slot.isLocal || slot.userId.isEmpty) return tile;
+    return OmniCastTileReporter(
+      key: ValueKey('stage_report_${slot.userId}'),
+      mediaController: client.media,
+      userId: slot.userId,
+      child: tile,
+    );
+  }
+
   /// Fullscreen view when only 1 person is on stage
   Widget _buildFullscreenSlot(BuildContext context, DynamicStageSlot slot) {
     return Stack(
       children: [
         Positioned.fill(
-          child: OmniCastSpeakingVideoTile(
-            userId: slot.userId,
-            trackId: slot.userId,
-            userName: slot.displayName,
-            avatarUrl: slot.avatarUrl,
-            renderer: slot.renderer,
-            isCameraEnabled: !slot.isCameraOff,
-            isMicMuted: slot.isMuted,
-            mirror: slot.isLocal ? mirrorLocal : mirrorRemote,
-            audioDetector: client.media.audioDetector,
-            onTap: () => _handleSlotTap(context, slot),
+          child: _reportTile(
+            slot,
+            OmniCastSpeakingVideoTile(
+              key: ValueKey('stage_tile_${slot.userId}'),
+              userId: slot.userId,
+              trackId: slot.userId,
+              userName: slot.displayName,
+              avatarUrl: slot.avatarUrl,
+              renderer: slot.renderer,
+              isCameraEnabled: !slot.isCameraOff,
+              isMicMuted: slot.isMuted,
+              mirror: slot.isLocal ? mirrorLocal : mirrorRemote,
+              audioDetector: client.media.audioDetector,
+              onTap: () => _handleSlotTap(context, slot),
+            ),
           ),
         ),
         // Subtle badge overlay at top-left
@@ -426,17 +444,21 @@ class OmniCastDynamicStage extends StatelessWidget {
         Positioned.fill(
           child: ClipRRect(
             borderRadius: BorderRadius.circular(14),
-            child: OmniCastSpeakingVideoTile(
-              userId: slot.userId,
-              trackId: slot.userId,
-              userName: slot.displayName,
-              avatarUrl: slot.avatarUrl,
-              renderer: slot.renderer,
-              isCameraEnabled: !slot.isCameraOff,
-              isMicMuted: slot.isMuted,
-              mirror: slot.isLocal ? mirrorLocal : mirrorRemote,
-              audioDetector: client.media.audioDetector,
-              onTap: () => _handleSlotTap(context, slot),
+            child: _reportTile(
+              slot,
+              OmniCastSpeakingVideoTile(
+                key: ValueKey('stage_tile_${slot.userId}'),
+                userId: slot.userId,
+                trackId: slot.userId,
+                userName: slot.displayName,
+                avatarUrl: slot.avatarUrl,
+                renderer: slot.renderer,
+                isCameraEnabled: !slot.isCameraOff,
+                isMicMuted: slot.isMuted,
+                mirror: slot.isLocal ? mirrorLocal : mirrorRemote,
+                audioDetector: client.media.audioDetector,
+                onTap: () => _handleSlotTap(context, slot),
+              ),
             ),
           ),
         ),
@@ -841,61 +863,4 @@ class _StageModel {
     }
     return true;
   }
-}
-
-/// Like [ListenableBuilder], but rebuilds only when [select] returns a value that is not [equals] to the previous one.
-class _SelectiveRebuild<T> extends StatefulWidget {
-  final Listenable listenable;
-  final T Function() select;
-  final bool Function(T a, T b) equals;
-  final Widget Function(BuildContext context, T value) builder;
-
-  const _SelectiveRebuild({
-    required this.listenable,
-    required this.select,
-    required this.equals,
-    required this.builder,
-  });
-
-  @override
-  State<_SelectiveRebuild<T>> createState() => _SelectiveRebuildState<T>();
-}
-
-class _SelectiveRebuildState<T> extends State<_SelectiveRebuild<T>> {
-  late T _value;
-
-  @override
-  void initState() {
-    super.initState();
-    _value = widget.select();
-    widget.listenable.addListener(_onChanged);
-  }
-
-  @override
-  void didUpdateWidget(covariant _SelectiveRebuild<T> oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.listenable != widget.listenable) {
-      oldWidget.listenable.removeListener(_onChanged);
-      widget.listenable.addListener(_onChanged);
-    }
-    // The parent rebuilt: pick up whatever it changed (new client, new options).
-    _value = widget.select();
-  }
-
-  @override
-  void dispose() {
-    widget.listenable.removeListener(_onChanged);
-    super.dispose();
-  }
-
-  void _onChanged() {
-    if (!mounted) return;
-    final next = widget.select();
-    if (!widget.equals(_value, next)) {
-      setState(() => _value = next);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => widget.builder(context, _value);
 }

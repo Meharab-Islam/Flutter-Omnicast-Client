@@ -1,3 +1,4 @@
+import 'signaling_message.dart';
 /// Room broadcasting modality (Video vs. Audio-Only).
 enum RoomType { video, audio }
 
@@ -171,6 +172,43 @@ class OmniCastParticipant {
           : DateTime.now(),
       metadata: meta,
     );
+  }
+
+  /// Builds the participant a `user_joined` announces from the ENVELOPE: the user id, the role and the display fields
+  /// are the ones the server stamped on the message, and nothing in the payload can change them (a payload that claims
+  /// `role: host` or another `user_id` is ignored). Only the profile metadata is read from the payload (the
+  /// server's nested `participant`, or a top-level `metadata`).
+  factory OmniCastParticipant.fromEnvelope(SignalingMessage msg) {
+    final payload = msg.payload is Map ? Map<String, dynamic>.from(msg.payload as Map) : const <String, dynamic>{};
+    final nested = payload['participant'];
+    final rawMeta = (nested is Map ? nested['metadata'] : null) ?? payload['metadata'];
+    final meta = rawMeta is Map ? Map<String, dynamic>.from(rawMeta) : <String, dynamic>{};
+    return OmniCastParticipant(
+      userId: msg.userId,
+      displayName: msg.displayName,
+      avatarUrl: msg.avatarUrl,
+      role: roleFromWire(msg.role),
+      joinedAt: DateTime.now(),
+      metadata: meta,
+    );
+  }
+
+  /// Maps the wire role name (`host`, `cohost`/`co_host`, anything else is a viewer).
+  static UserRole roleFromWire(String? role) => switch (role?.toLowerCase()) {
+    'host' => UserRole.host,
+    'co_host' || 'cohost' => UserRole.coHost,
+    _ => UserRole.viewer,
+  };
+
+  /// The audience size in a payload: `total_viewers`, else `count`, else `viewers_count`, else `viewer_count`. This is
+  /// the only place the count is derived; it is never taken from the length of a (capped) participant list. Null when
+  /// the payload carries none.
+  static int? viewerCountFrom(Map<String, dynamic> payload) {
+    for (final key in const ['total_viewers', 'count', 'viewers_count', 'viewer_count']) {
+      final v = payload[key];
+      if (v is num) return v.toInt();
+    }
+    return null;
   }
 
   /// Reads one custom metadata value with its type, or null when it is missing or of another type:

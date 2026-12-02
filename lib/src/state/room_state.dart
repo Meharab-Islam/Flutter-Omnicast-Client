@@ -48,6 +48,18 @@ class RoomState extends ChangeNotifier {
   final ValueNotifier<Map<String, bool>> speakingUsersNotifier =
       ValueNotifier<Map<String, bool>>({});
 
+  /// Audience size only. A chat message, a gift or a seat change never wakes a listener of this notifier.
+  final ValueNotifier<int> viewersCountNotifier = ValueNotifier<int>(0);
+
+  /// The chat history (last 200 messages), replaced only when a message is added or the history is reset or synced.
+  /// Chat widgets listen here instead of to the whole [RoomState], so a chat message does not rebuild the stage.
+  final ValueNotifier<List<ChatMessage>> chatHistoryNotifier =
+      ValueNotifier<List<ChatMessage>>(const []);
+
+  /// The recent gifts (last 50), replaced only when a gift is processed or the list is reset or synced.
+  final ValueNotifier<List<GiftEvent>> recentGiftsNotifier =
+      ValueNotifier<List<GiftEvent>>(const []);
+
   /// Room-level metadata set by the room's owner (title, cover, tags, theme...). Updates live.
   final ValueNotifier<Map<String, dynamic>> roomMetadataNotifier =
       ValueNotifier<Map<String, dynamic>>(const {});
@@ -189,10 +201,7 @@ class RoomState extends ChangeNotifier {
           ? RoomType.audio
           : RoomType.video;
     }
-    _viewersCount =
-        (data['viewers_count'] as num?)?.toInt() ??
-        (data['viewer_count'] as num?)?.toInt() ??
-        _viewersCount;
+    _viewersCount = OmniCastParticipant.viewerCountFrom(data) ?? _viewersCount;
     _hostCoinBalance =
         (data['host_coin_balance'] as num?)?.toInt() ??
         (data['host_coins'] as num?)?.toInt() ??
@@ -352,6 +361,27 @@ class RoomState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Applies one `presence_update`: the joined participants are added (or replaced), the left ones removed, and the
+  /// audience size is the server's [total] (the participant list is capped and holds only some of the audience, so it
+  /// never defines the count). Without a [total] the count is left as it is.
+  void applyPresence({
+    List<OmniCastParticipant> joined = const [],
+    Iterable<String> left = const [],
+    int? total,
+  }) {
+    if (_isDisposed) return;
+    final gone = left.toSet();
+    if (gone.isNotEmpty) _viewers.removeWhere((p) => gone.contains(p.userId));
+    for (final p in joined) {
+      if (p.userId.isEmpty) continue;
+      _viewers.removeWhere((e) => e.userId == p.userId);
+      _viewers.insert(0, p);
+    }
+    if (_viewers.length > 200) _viewers.removeRange(200, _viewers.length);
+    if (total != null) _viewersCount = total;
+    notifyListeners();
+  }
+
   /// Updates the viewer count and list of active viewers.
   void updateViewers({required int count, List<Participant>? viewersList}) {
     if (_isDisposed) return;
@@ -394,8 +424,9 @@ class RoomState extends ChangeNotifier {
   /// Atomically removes a participant (e.g. user_left) and decrements viewer count.
   void removeParticipant(String userId) {
     if (_isDisposed) return;
+    final before = _viewers.length;
     _viewers.removeWhere((p) => p.userId == userId);
-    if (_viewersCount > 0) {
+    if (_viewers.length < before && _viewersCount > 0) {
       _viewersCount--;
     }
     notifyListeners();
@@ -785,15 +816,31 @@ class RoomState extends ChangeNotifier {
 
   @override
   void notifyListeners() {
-    if (!_isDisposed) {
-      super.notifyListeners();
+    if (_isDisposed) return;
+    // The fine-grained notifiers change only when their own data did.
+    if (viewersCountNotifier.value != _viewersCount) {
+      viewersCountNotifier.value = _viewersCount;
     }
+    final chat = chatHistoryNotifier.value;
+    if (chat.length != _chatHistory.length ||
+        (_chatHistory.isNotEmpty && !identical(chat.last, _chatHistory.last))) {
+      chatHistoryNotifier.value = List.unmodifiable(_chatHistory);
+    }
+    final gifts = recentGiftsNotifier.value;
+    if (gifts.length != _recentGifts.length ||
+        (_recentGifts.isNotEmpty && !identical(gifts.last, _recentGifts.last))) {
+      recentGiftsNotifier.value = List.unmodifiable(_recentGifts);
+    }
+    super.notifyListeners();
   }
 
   @override
   void dispose() {
     if (_isDisposed) return;
     _isDisposed = true;
+    viewersCountNotifier.dispose();
+    chatHistoryNotifier.dispose();
+    recentGiftsNotifier.dispose();
     roomModeNotifier.dispose();
     pkScoreNotifier.dispose();
     speakingUsersNotifier.dispose();

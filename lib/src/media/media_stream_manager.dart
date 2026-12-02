@@ -20,12 +20,16 @@ class MediaStreamManager with ChangeNotifier {
   final Map<String, MediaStream> _remoteScreenStreams = {};
   final Map<String, String> _aliases = {};
 
+  /// `{stream_id: user_id}` as announced by the engine.
+  final Map<String, String> _streamOwners = {};
+
+  /// Bumped by [clearRemote]; a renderer that finished initializing for an older generation is disposed, not kept.
+  int _remoteGeneration = 0;
+
   /// Renderers that are still being initialized, so two callers asking for the same user at the same moment share one
   /// renderer instead of each allocating a GPU texture (the loser of that race used to leak).
   final Map<String, Future<RTCVideoRenderer?>> _pendingRemoteRenderers = {};
   final Map<String, Future<RTCVideoRenderer?>> _pendingRemoteScreenRenderers = {};
-
-  static final RegExp _digits = RegExp(r'\d+');
 
   bool _remoteVideoSuspended = false;
 
@@ -59,29 +63,76 @@ class MediaStreamManager with ChangeNotifier {
   bool get isVideoMuted => _isVideoMuted;
   bool get hasLocalStream => _localStream != null;
 
-  /// Registers an alias for a user ID (e.g. mapping 'host' to a specific user ID).
-  void registerAlias(String alias, String targetId) {
-    _aliases[alias] = targetId;
-    final aliasUnder = alias.replaceAll(' ', '_');
-    final targetUnder = targetId.replaceAll(' ', '_');
-    _aliases[aliasUnder] = targetId;
-    _aliases[alias] = targetUnder;
-    _aliases[aliasUnder] = targetUnder;
+  /// The id the engine gives a user inside SDP stream and track ids: every character outside letters, digits, `-` and
+  /// `_` becomes `_` (the engine's `SanitizeSDPToken`). `mina@x.com` travels as `mina_x_com`.
+  static String sanitizeWireId(String id) {
+    if (id.isEmpty) return 'stream';
+    return id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+  }
 
-    final stream = _remoteStreams[targetId] ??
-        _remoteStreams[alias] ??
-        _remoteStreams[targetUnder] ??
-        _remoteStreams[aliasUnder];
+  /// Finds the real user id a wire id belongs to among [knownIds]: the one id whose sanitized form equals [wireId].
+  /// Null when none matches, or when two ids sanitize to the same string (then the wire id cannot tell them apart; the
+  /// engine's `streams` map, see [registerStreamOwners], is the authority).
+  static String? matchWireId(String wireId, Iterable<String> knownIds) {
+    String? found;
+    for (final id in knownIds) {
+      if (id.isEmpty) continue;
+      if (id == wireId || sanitizeWireId(id) == wireId) {
+        if (found != null && found != id) return null;
+        found = id;
+      }
+    }
+    return found;
+  }
+
+  /// Registers an alias for a user ID (for example `'host'` for the host's user id). Matching is exact: an alias names
+  /// one user, and a lookup never guesses from substrings or digits.
+  void registerAlias(String alias, String targetId) {
+    if (alias.isEmpty || targetId.isEmpty || alias == targetId) return;
+    _aliases[alias] = targetId;
+    final stream = _remoteStreams[targetId] ?? _remoteStreams[alias];
     if (stream != null) {
       _remoteStreams[alias] = stream;
       _remoteStreams[targetId] = stream;
-      _remoteStreams[aliasUnder] = stream;
-      _remoteStreams[targetUnder] = stream;
     }
   }
 
+  /// Records the engine's `streams` map (`{stream_id: user_id}`, sent in `new_cohost` and `room_info_sync`): the
+  /// authority for which user publishes a received stream. A stream id carries a sanitized user id, so without the map
+  /// the real id has to be guessed.
+  void registerStreamOwners(Map<String, String> streams) {
+    streams.forEach((streamId, userId) {
+      if (streamId.isEmpty || userId.isEmpty) return;
+      _streamOwners[streamId] = userId;
+      registerAlias(streamId, userId);
+    });
+  }
+
+  /// The user the engine said publishes [streamId], or null when the engine has not said.
+  String? streamOwner(String streamId) => _streamOwners[streamId];
+
   /// Resolves an alias or canonical user ID (e.g. mapping alias to target user ID).
   String resolveUserId(String userId) => _aliases[userId] ?? userId;
+
+  /// Exact lookup of [id] in [map]: the key itself, the user an alias points to, a key that is an alias of [id], then
+  /// the engine's sanitized form of [id]. Null when there is no match: never a similar-looking or "only" entry.
+  T? _lookup<T>(Map<String, T> map, String id) {
+    final direct = map[id];
+    if (direct != null) return direct;
+    final target = _aliases[id];
+    if (target != null) {
+      final viaAlias = map[target];
+      if (viaAlias != null) return viaAlias;
+    }
+    for (final e in _aliases.entries) {
+      if (e.value == id) {
+        final viaReverse = map[e.key];
+        if (viaReverse != null) return viaReverse;
+      }
+    }
+    final wire = sanitizeWireId(id);
+    return wire == id ? null : map[wire];
+  }
 
   /// Initializes the local video renderer safely without leaking EGL contexts.
   Future<RTCVideoRenderer?> initLocalRenderer() async {
@@ -456,11 +507,19 @@ class MediaStreamManager with ChangeNotifier {
       return cached;
     }
 
+    final generation = _remoteGeneration;
     final created = await _createRendererOnce(
       _pendingRemoteRenderers,
       resolvedId,
       userId,
     );
+    if (generation != _remoteGeneration && created != null) {
+      // The session ended while the texture was being allocated: it belongs to nobody.
+      try {
+        await created.dispose();
+      } catch (_) {}
+      return RTCVideoRenderer();
+    }
 
     // Someone else registered a renderer while we were waiting, or the manager was disposed: use theirs.
     final existing = _remoteRenderers[resolvedId] ?? _remoteRenderers[userId];
@@ -560,11 +619,20 @@ class MediaStreamManager with ChangeNotifier {
     final primaryKey = resolvedId ?? userId;
     var primaryRenderer = _remoteRenderers[primaryKey] ?? _remoteRenderers[userId];
     if (primaryRenderer == null) {
+      final generation = _remoteGeneration;
       final newRenderer = await _createRendererOnce(
         _pendingRemoteRenderers,
         primaryKey,
         primaryKey,
       );
+      if (generation != _remoteGeneration) {
+        if (newRenderer != null) {
+          try {
+            await newRenderer.dispose();
+          } catch (_) {}
+        }
+        return null;
+      }
       // A concurrent getOrCreateRemoteRenderer may have registered one while we awaited: never replace it.
       primaryRenderer = _remoteRenderers[primaryKey] ?? _remoteRenderers[userId];
       if (primaryRenderer == null && newRenderer != null && !_isDisposed) {
@@ -584,7 +652,7 @@ class MediaStreamManager with ChangeNotifier {
     // Link all matching keys / aliases to this renderer and stream
     final matchingKeys = [
       userId,
-      if (resolvedId != null) resolvedId,
+      ?resolvedId,
       ..._aliases.keys.where((k) => _aliases[k] == userId || (resolvedId != null && _aliases[k] == resolvedId)),
     ];
     for (final k in matchingKeys) {
@@ -636,153 +704,85 @@ class MediaStreamManager with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Returns the remote [MediaStream] for a given [userId], checking direct keys,
-  /// aliases, reverse aliases, sub-strings, numeric IDs, and single-stream fallbacks.
-  MediaStream? getRemoteStream(String? userId) {
-    if (userId == null || userId == 'local') return null;
-
-    final candidates = <MediaStream>[];
-    void addCandidate(MediaStream? s) {
-      if (s != null && !candidates.contains(s)) {
-        candidates.add(s);
+  /// Releases everything remote: every camera and screen renderer (each holds a GPU texture), every remote stream and
+  /// every alias and stream-owner mapping. Called when a session ends (leave, close, kick, refused join) and before the
+  /// next one starts, so joining and leaving repeatedly never accumulates renderers. Local media is not touched.
+  Future<void> clearRemote() async {
+    _remoteGeneration++;
+    final renderers = <RTCVideoRenderer>{
+      ..._remoteRenderers.values,
+      ..._remoteScreenRenderers.values,
+    };
+    final streams = <MediaStream>{
+      ..._remoteStreams.values,
+      ..._remoteScreenStreams.values,
+    };
+    _remoteRenderers.clear();
+    _remoteStreams.clear();
+    _remoteScreenRenderers.clear();
+    _remoteScreenStreams.clear();
+    _aliases.clear();
+    _streamOwners.clear();
+    _remoteVideoSuspended = false;
+    // Tell mounted video views first, so they stop drawing before the textures go away.
+    notifyListeners();
+    for (final renderer in renderers) {
+      try {
+        renderer.srcObject = null;
+      } catch (_) {}
+    }
+    for (final stream in streams) {
+      for (final track in stream.getTracks()) {
+        try {
+          await track.stop();
+        } catch (_) {}
       }
+      try {
+        await stream.dispose();
+      } catch (_) {}
     }
-
-    // 1. Direct match & space/underscore variants
-    if (_remoteStreams.containsKey(userId)) {
-      addCandidate(_remoteStreams[userId]);
+    for (final renderer in renderers) {
+      try {
+        await renderer.dispose();
+      } catch (_) {}
     }
-    final underId = userId.replaceAll(' ', '_');
-    final spaceId = userId.replaceAll('_', ' ');
-    if (_remoteStreams.containsKey(underId)) {
-      addCandidate(_remoteStreams[underId]);
-    }
-    if (_remoteStreams.containsKey(spaceId)) {
-      addCandidate(_remoteStreams[spaceId]);
-    }
-    
-    // 2. Alias match
-    final resolvedId = resolveUserId(userId);
-    if (_remoteStreams.containsKey(resolvedId)) {
-      addCandidate(_remoteStreams[resolvedId]);
-    }
-    final resolvedUnder = resolveUserId(underId);
-    if (_remoteStreams.containsKey(resolvedUnder)) {
-      addCandidate(_remoteStreams[resolvedUnder]);
-    }
-
-    // 3. Reverse alias match
-    for (final entry in _aliases.entries) {
-      if ((entry.value == userId || entry.value == resolvedId || entry.value == underId || entry.value == spaceId) &&
-          _remoteStreams.containsKey(entry.key)) {
-        addCandidate(_remoteStreams[entry.key]);
-      }
-    }
-
-    // 4. Exact numeric ID match (e.g., 'user_3319' matches '3319' or '3319_name')
-    final numMatch = _digits.firstMatch(userId)?.group(0);
-    if (numMatch != null && numMatch.isNotEmpty) {
-      for (final entry in _remoteStreams.entries) {
-        final entryNum = _digits.firstMatch(entry.key)?.group(0);
-        if (entryNum == numMatch) {
-          addCandidate(entry.value);
-        }
-      }
-    }
-
-    // 5. Substring match (Never match 'host' or 'local' against arbitrary user IDs)
-    for (final entry in _remoteStreams.entries) {
-      if (entry.key == 'host' || entry.key == 'local') continue;
-      if (entry.key == userId ||
-          entry.key == resolvedId ||
-          (entry.key.length >= 3 && userId.length >= 3 && (entry.key.contains(userId) || userId.contains(entry.key)))) {
-        addCandidate(entry.value);
-      }
-    }
-
-    // Check if this query is explicitly for the broadcaster/host
-    final bool isHostQuery = userId == 'host' ||
-        userId.toLowerCase().contains('host') ||
-        resolveUserId(userId) == 'host' ||
-        _aliases['host'] == userId;
-
-    // Include 'host' stream as candidate ONLY if this query is actually targeting the host
-    if (isHostQuery && _remoteStreams.containsKey('host')) {
-      addCandidate(_remoteStreams['host']);
-    }
-
-    // 6. Return candidate with video track first
-    for (final c in candidates) {
-      if (c.getVideoTracks().isNotEmpty) return c;
-    }
-
-    // 7. Dynamic Host Fallback: check host stream for video tracks ONLY if asking for host
-    if (isHostQuery && _remoteStreams.containsKey('host')) {
-      final hostStream = _remoteStreams['host'];
-      if (hostStream != null && hostStream.getVideoTracks().isNotEmpty) {
-        return hostStream;
-      }
-    }
-
-    if (candidates.isNotEmpty) return candidates.first;
-
-    if (isHostQuery && _remoteStreams.containsKey('host')) {
-      return _remoteStreams['host'];
-    }
-
-    return null;
+    notifyListeners();
   }
 
-  /// Returns the [RTCVideoRenderer] associated with a given [userId].
+  /// Releases everything held for one remote user: camera and screen renderers and streams, and the stream-owner and
+  /// alias entries that pointed at them. Called when the user leaves the stage or their track is removed.
+  Future<void> removeRemoteUser(String userId) async {
+    final owned = _streamOwners.entries
+        .where((e) => e.value == userId)
+        .map((e) => e.key)
+        .toList();
+    await removeRemoteRenderer(userId);
+    await removeRemoteScreenStream(userId);
+    for (final streamId in owned) {
+      _streamOwners.remove(streamId);
+      _aliases.remove(streamId);
+      _remoteStreams.remove(streamId);
+      _remoteScreenStreams.remove(streamId);
+    }
+    _aliases.removeWhere((alias, target) => alias == userId || target == userId);
+  }
+
+  /// Returns the remote [MediaStream] published by [userId], or null when there is none. The match is exact (the id,
+  /// its alias, or its sanitized wire form): `user_1` never gets the stream of `user_10`, and the host's stream is
+  /// never returned for somebody else.
+  MediaStream? getRemoteStream(String? userId) {
+    if (userId == null || userId.isEmpty || userId == 'local') return null;
+    return _lookup(_remoteStreams, userId);
+  }
+
+  /// Returns the [RTCVideoRenderer] showing [userId], or null when there is none (exact match, see [getRemoteStream]).
   /// Returns [localRenderer] if [userId] is null or 'local'.
   RTCVideoRenderer? getRenderer(String? userId) {
     if (userId == null || userId == 'local') {
       return _localRenderer;
     }
-    final resolvedId = resolveUserId(userId);
-    if (_remoteRenderers.containsKey(resolvedId)) {
-      return _remoteRenderers[resolvedId];
-    }
-    if (_remoteRenderers.containsKey(userId)) {
-      return _remoteRenderers[userId];
-    }
-    for (final entry in _remoteRenderers.entries) {
-      if (entry.key == userId ||
-          entry.key == resolvedId ||
-          entry.key.contains(userId) ||
-          userId.contains(entry.key) ||
-          _aliases[entry.key] == userId ||
-          _aliases[entry.key] == resolvedId) {
-        return entry.value;
-      }
-    }
-    final numMatch = _digits.firstMatch(userId)?.group(0);
-    if (numMatch != null && numMatch.isNotEmpty) {
-      for (final entry in _remoteRenderers.entries) {
-        if (entry.key.contains(numMatch) ||
-            (_aliases[entry.key]?.contains(numMatch) ?? false)) {
-          return entry.value;
-        }
-      }
-    }
-    // Dynamic Host Fallback
-    if (_remoteRenderers.containsKey('host')) {
-      if (_remoteRenderers.length == 1 ||
-          userId == 'host' ||
-          userId.toLowerCase().contains('host') ||
-          resolveUserId(userId) == 'host' ||
-          !userId.startsWith('cohost_')) {
-        return _remoteRenderers['host'];
-      }
-    }
-    // Single remote renderer fallback
-    if (_remoteRenderers.length == 1 && !userId.startsWith('cohost_')) {
-      return _remoteRenderers.values.first;
-    }
-    if (_remoteRenderers.isNotEmpty && (userId == 'host' || !userId.startsWith('cohost_'))) {
-      return _remoteRenderers.values.first;
-    }
-    return null;
+    if (userId.isEmpty) return null;
+    return _lookup(_remoteRenderers, userId);
   }
 
   /// Attaches a remote screen share [MediaStream] to storage and notifies listening UI components.
@@ -808,6 +808,7 @@ class MediaStreamManager with ChangeNotifier {
     final resolvedId = _aliases[userId] ?? userId;
     final stream = _remoteScreenStreams.remove(resolvedId) ?? _remoteScreenStreams.remove(userId);
     if (stream != null) {
+      _remoteScreenStreams.removeWhere((k, v) => identical(v, stream));
       for (final track in stream.getTracks()) {
         try {
           await track.stop();
@@ -820,6 +821,7 @@ class MediaStreamManager with ChangeNotifier {
 
     final renderer = _remoteScreenRenderers.remove(resolvedId) ?? _remoteScreenRenderers.remove(userId);
     if (renderer != null) {
+      _remoteScreenRenderers.removeWhere((k, v) => identical(v, renderer));
       renderer.srcObject = null;
       try {
         await renderer.dispose();
@@ -834,11 +836,18 @@ class MediaStreamManager with ChangeNotifier {
     final cached = _remoteScreenRenderers[resolvedId];
     if (cached != null) return cached;
 
+    final generation = _remoteGeneration;
     final created = await _createRendererOnce(
       _pendingRemoteScreenRenderers,
       resolvedId,
       'screen $userId',
     );
+    if (generation != _remoteGeneration && created != null) {
+      try {
+        await created.dispose();
+      } catch (_) {}
+      return RTCVideoRenderer();
+    }
     final existing = _remoteScreenRenderers[resolvedId];
     if (existing != null) {
       if (created != null && !identical(created, existing)) {
@@ -864,52 +873,18 @@ class MediaStreamManager with ChangeNotifier {
     return created;
   }
 
-  /// Returns the remote screen share [MediaStream] for a given [userId].
+  /// Returns the remote screen share [MediaStream] of [userId] (exact match), or null.
   MediaStream? getRemoteScreenStream(String? userId) {
     if (userId == null || userId == 'local') return _screenStream;
-
-    if (_remoteScreenStreams.containsKey(userId)) {
-      return _remoteScreenStreams[userId];
-    }
-    final resolvedId = resolveUserId(userId);
-    if (_remoteScreenStreams.containsKey(resolvedId)) {
-      return _remoteScreenStreams[resolvedId];
-    }
-
-    for (final entry in _remoteScreenStreams.entries) {
-      if (entry.key == userId || entry.key == resolvedId || entry.key.contains(userId) || userId.contains(entry.key)) {
-        return entry.value;
-      }
-    }
-
-    if (_remoteScreenStreams.isNotEmpty) {
-      return _remoteScreenStreams.values.first;
-    }
-    return null;
+    if (userId.isEmpty) return null;
+    return _lookup(_remoteScreenStreams, userId);
   }
 
-  /// Returns the remote screen share [RTCVideoRenderer] for a given [userId].
+  /// Returns the remote screen share [RTCVideoRenderer] of [userId] (exact match), or null.
   RTCVideoRenderer? getRemoteScreenRenderer(String? userId) {
     if (userId == null || userId == 'local') return _screenRenderer;
-
-    final resolvedId = resolveUserId(userId);
-    if (_remoteScreenRenderers.containsKey(resolvedId)) {
-      return _remoteScreenRenderers[resolvedId];
-    }
-    if (_remoteScreenRenderers.containsKey(userId)) {
-      return _remoteScreenRenderers[userId];
-    }
-
-    for (final entry in _remoteScreenRenderers.entries) {
-      if (entry.key == userId || entry.key == resolvedId || entry.key.contains(userId) || userId.contains(entry.key)) {
-        return entry.value;
-      }
-    }
-
-    if (_remoteScreenRenderers.isNotEmpty) {
-      return _remoteScreenRenderers.values.first;
-    }
-    return null;
+    if (userId.isEmpty) return null;
+    return _lookup(_remoteScreenRenderers, userId);
   }
 
   /// Whether remote video is currently switched off by [setRemoteVideoSuspended].

@@ -1,6 +1,8 @@
 import '../auth/omnicast_auth.dart';
 import '../auth/omnicast_credentials.dart';
+import '../core/omnicast_error.dart';
 import '../core/omnicast_ids.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' show RTCSessionDescription;
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../api/omnicast_api.dart';
@@ -55,11 +57,9 @@ class RoomManager {
   String? get hostUserId => _roomState.hostId;
   RoomState get roomState => _roomState;
 
-  // Internal high-frequency event batching queue
-  final List<OmniCastParticipant> _pendingJoins = [];
-  final Set<String> _pendingLeaves = {};
-  Timer? _batchDebounceTimer;
   Timer? _roomSyncTimer;
+  StreamSubscription? _connectionSubscription;
+  StreamSubscription? _reconnectedSubscription;
   StreamSubscription? _signalingSubscription;
 
   RoomManager({
@@ -80,6 +80,7 @@ class RoomManager {
     _bindSignalingEvents();
     _bindStateNotifiers();
     _bindErrorHandling();
+    _bindConnectionSync();
   }
 
   OmniCastAuth? _auth;
@@ -141,11 +142,31 @@ class RoomManager {
     });
   }
 
-  Future<void> _abortRefusedSession() async {
-    _roomSyncTimer?.cancel();
-    _roomSyncTimer = null;
+  /// Sends the message that starts a session (create / join). When the socket cannot take it the half-started local
+  /// session is torn down and the caller gets an [OmniCastException], instead of a room that exists only locally.
+  Future<void> _sendOrAbort(SignalingMessage message) async {
+    if (_signalingClient.send(message)) return;
+    await _abortRefusedSession();
+    throw OmniCastException(
+      OmniCastError(
+        code: OmniCastErrorCode.connectionFailed,
+        message:
+            'Could not send "${message.event}": the signaling connection is not open.',
+        roomId: message.roomId.isEmpty ? null : message.roomId,
+      ),
+    );
+  }
+
+  Future<void> _abortRefusedSession() => _teardownSession();
+
+  /// Ends the local session: sync timer, PeerConnection, camera, every remote renderer and stream (each one holds a GPU
+  /// texture), and the room state. Used on leave, close, kick and a refused join.
+  Future<void> _teardownSession() async {
+    _stopFallbackSync();
     await _webRTCManager.closePeerConnection();
-    await _webRTCManager.mediaStreamManager.stopLocalMedia();
+    final media = _webRTCManager.mediaStreamManager;
+    await media.stopLocalMedia();
+    await media.clearRemote();
     _roomState.reset();
   }
 
@@ -166,8 +187,25 @@ class RoomManager {
     if (pinnedUserNotifier.value != _roomState.pinnedStageUserId) {
       pinnedUserNotifier.value = _roomState.pinnedStageUserId;
     }
-    activeSeatsNotifier.value = _roomState.activeSeats;
-    activeViewersList.value = _roomState.viewers;
+    // RoomState notifies for every chat message and gift: assign the lists only when their content changed, so
+    // listeners of the seats and the viewers are not woken by unrelated traffic.
+    final seats = _roomState.activeSeats;
+    if (!listEquals(activeSeatsNotifier.value, seats)) {
+      activeSeatsNotifier.value = seats;
+    }
+    final viewers = _roomState.viewers;
+    if (!_sameInstances(activeViewersList.value, viewers)) {
+      activeViewersList.value = viewers;
+    }
+  }
+
+  static bool _sameInstances(List<OmniCastParticipant> a, List<OmniCastParticipant> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
   }
 
   final _roomClosedByHostController = StreamController<String>.broadcast();
@@ -227,7 +265,8 @@ class RoomManager {
           }
           break;
 
-        // 2. Real-time User Joined Event
+        // 2. A stage participant (host or co-host) joined. The server announces audience members through
+        // `presence_update`. Identity and role come only from the envelope the server stamped.
         case 'user_joined':
         case 'userjoined':
         case 'user_join':
@@ -245,22 +284,24 @@ class RoomManager {
         case 'peer_joined':
         case 'peer_connect':
         case 'peer_connected':
-        case 'join_room':
-        case 'join':
-          final payloadMap = msg.payload is Map<String, dynamic>
-              ? msg.payload as Map<String, dynamic>
-              : (msg.payload is Map
-                    ? Map<String, dynamic>.from(msg.payload as Map)
-                    : <String, dynamic>{});
-          final effectivePayload = {'user_id': msg.userId, ...payloadMap};
-          final participant = OmniCastParticipant.fromJson(effectivePayload);
+          final participant = OmniCastParticipant.fromEnvelope(msg);
           if (participant.userId.isNotEmpty) {
             if (participant.role == UserRole.host ||
                 participant.userId == _roomState.hostUserId) {
               hostProfile.value = participant;
             }
-            _queueUserJoined(participant);
+            _queueUserJoined(participant, total: msg.totalViewers);
           }
+          break;
+
+        // 2-streams. A co-host started publishing: the server says which stream carries whose media.
+        case 'new_cohost':
+          _registerStreams(msg.payload);
+          break;
+
+        // 2a. The coalesced presence feed: audience joins and leaves in chunks, and the audience size.
+        case 'presence_update':
+          _handlePresenceUpdate(msg);
           break;
 
         // 2b. A participant changed their profile metadata live (coin balance, level, package...)
@@ -304,8 +345,6 @@ class RoomManager {
         case 'room_user_left':
         case 'member_left':
         case 'member_leave':
-        case 'leave_room':
-        case 'leave':
         case 'peer_left':
         case 'peer_disconnected':
           final leftUserId =
@@ -328,41 +367,22 @@ class RoomManager {
         case 'viewers_count':
         case 'room_viewers':
         case 'viewers':
-          if (msg.payload is Map<String, dynamic>) {
-            final payload = msg.payload as Map<String, dynamic>;
-            final count =
-                (payload['viewers_count'] as num?)?.toInt() ??
-                (payload['viewer_count'] as num?)?.toInt() ??
-                (payload['count'] as num?)?.toInt() ??
-                totalViewerCount.value;
-            totalViewerCount.value = count;
+          final countPayload = msg.payload;
+          if (countPayload is Map) {
+            final payload = Map<String, dynamic>.from(countPayload);
+            final count = OmniCastParticipant.viewerCountFrom(payload);
+            List<OmniCastParticipant>? viewers;
             if (payload['viewers'] is List) {
-              final viewers = (payload['viewers'] as List)
-                  .whereType<Map>()
-                  .map(
-                    (e) => OmniCastParticipant.fromJson(
-                      Map<String, dynamic>.from(e),
-                    ),
-                  )
-                  .where(
-                    (p) =>
-                        p.role != UserRole.host &&
-                        p.userId != _roomState.hostUserId,
-                  )
-                  .take(maxViewersInMemory)
-                  .toList();
-              activeViewersList.value = viewers;
+              viewers = _participantsFrom(payload['viewers'] as List);
             }
-          } else if (msg.payload is Map) {
-            final payload = Map<String, dynamic>.from(msg.payload as Map);
-            final count =
-                (payload['viewers_count'] as num?)?.toInt() ??
-                (payload['viewer_count'] as num?)?.toInt() ??
-                (payload['count'] as num?)?.toInt() ??
-                totalViewerCount.value;
-            totalViewerCount.value = count;
-          } else if (msg.payload is num) {
-            totalViewerCount.value = (msg.payload as num).toInt();
+            if (count != null || viewers != null) {
+              _roomState.updateViewers(
+                count: count ?? _roomState.viewersCount,
+                viewersList: viewers,
+              );
+            }
+          } else if (countPayload is num) {
+            _roomState.updateViewers(count: countPayload.toInt());
           }
           break;
 
@@ -515,9 +535,7 @@ class RoomManager {
         '[RoomManager] Local user $targetUserId was kicked from room ${_roomState.roomId} by host',
       );
       _kickedFromRoomController.add(event);
-      await _webRTCManager.closePeerConnection();
-      await _webRTCManager.mediaStreamManager.stopLocalMedia();
-      _roomState.reset();
+      await _teardownSession();
     } else {
       // Remote participant was kicked: remove from local viewer and seat state
       OmniCastLogger.log(
@@ -532,9 +550,55 @@ class RoomManager {
       '[RoomManager] Host closed room $roomId -> Forcefully ejecting participants & clearing WebRTC resources',
     );
     _roomClosedByHostController.add(roomId);
-    await _webRTCManager.closePeerConnection();
-    await _webRTCManager.mediaStreamManager.stopLocalMedia();
-    _roomState.reset();
+    await _teardownSession();
+  }
+
+  /// The audience members in [raw] (the host and anyone with the host's id are not part of the audience), capped to
+  /// [maxViewersInMemory].
+  List<OmniCastParticipant> _participantsFrom(List<dynamic> raw) {
+    return raw
+        .whereType<Map>()
+        .map((e) => OmniCastParticipant.fromJson(Map<String, dynamic>.from(e)))
+        .where((p) => p.role != UserRole.host && p.userId != _roomState.hostUserId)
+        .take(maxViewersInMemory)
+        .toList();
+  }
+
+  /// One `presence_update`: audience joins and leaves in chunks plus the audience size. The size is the server's
+  /// `total_viewers`; the list is only the capped set of profiles the UI shows.
+  void _handlePresenceUpdate(SignalingMessage msg) {
+    final raw = msg.payload;
+    if (raw is! Map) return;
+    final payload = Map<String, dynamic>.from(raw);
+    final joined = payload['joined'] is List
+        ? _participantsFrom(payload['joined'] as List)
+        : const <OmniCastParticipant>[];
+    final left = payload['left'] is List
+        ? (payload['left'] as List).map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
+        : const <String>[];
+    _roomState.applyPresence(
+      joined: joined,
+      left: left,
+      total: OmniCastParticipant.viewerCountFrom(payload) ?? msg.totalViewers,
+    );
+    for (final p in joined) {
+      _participantJoinedController.add(p);
+    }
+    for (final id in left) {
+      _participantLeftController.add(id);
+    }
+  }
+
+  /// Hands the engine's `streams` map (`{stream_id: user_id}`) to the media manager, which resolves received tracks to
+  /// users with it instead of guessing from sanitized ids.
+  void _registerStreams(dynamic payload) {
+    if (payload is! Map) return;
+    final streams = payload['streams'];
+    if (streams is! Map) return;
+    _webRTCManager.mediaStreamManager.registerStreamOwners({
+      for (final e in streams.entries)
+        if (e.key is String && e.value is String) e.key as String: e.value as String,
+    });
   }
 
   void _handleRoomInfoSync(Map<String, dynamic> data) {
@@ -546,33 +610,12 @@ class RoomManager {
                     ? data['active_room'] as Map<String, dynamic>
                     : data));
 
-    final count =
-        (root['viewers_count'] as num?)?.toInt() ??
-        (root['viewer_count'] as num?)?.toInt() ??
-        (root['total_viewers'] as num?)?.toInt() ??
-        (root['count'] as num?)?.toInt();
-
-    final viewersRaw =
-        root['viewers'] ?? root['participants'] ?? root['members'];
+    _registerStreams(root);
+    final viewersRaw = root['viewers'] ?? root['participants'] ?? root['members'];
     List<OmniCastParticipant>? parsedList;
 
     if (viewersRaw is List) {
-      parsedList = viewersRaw
-          .whereType<Map>()
-          .map(
-            (e) => OmniCastParticipant.fromJson(Map<String, dynamic>.from(e)),
-          )
-          .where(
-            (p) =>
-                p.role != UserRole.host &&
-                p.userId != _roomState.hostUserId,
-          )
-          .take(maxViewersInMemory)
-          .toList();
-      activeViewersList.value = List.unmodifiable(parsedList);
-    }
-
-    if (viewersRaw is List) {
+      parsedList = _participantsFrom(viewersRaw);
       for (final e in viewersRaw.whereType<Map>()) {
         final p = OmniCastParticipant.fromJson(Map<String, dynamic>.from(e));
         if (p.role == UserRole.host || (p.userId.isNotEmpty && p.userId == _roomState.hostUserId)) {
@@ -582,64 +625,26 @@ class RoomManager {
       }
     }
 
-    final effectiveCount =
-        count ??
-        (parsedList != null ? parsedList.length : totalViewerCount.value);
-    totalViewerCount.value = effectiveCount;
+    // The audience size is the server's number; the (capped) list never defines it.
     _roomState.syncRoomInfo(root);
-    _roomState.updateViewers(count: effectiveCount, viewersList: parsedList);
+    _roomState.updateViewers(
+      count: OmniCastParticipant.viewerCountFrom(root) ?? _roomState.viewersCount,
+      viewersList: parsedList,
+    );
   }
 
-  /// Queues user joined event with immediate in-memory reactivity and micro-batch throttle.
-  void _queueUserJoined(OmniCastParticipant participant) {
-    _pendingLeaves.remove(participant.userId);
-    _pendingJoins.add(participant);
-
+  /// Applies a join: in memory at once, so the UI reacts immediately. [total] is the audience size when the server
+  /// attached one; without it the count stays what the server last said.
+  void _queueUserJoined(OmniCastParticipant participant, {int? total}) {
     _roomState.addParticipant(participant);
+    if (total != null) _roomState.updateViewers(count: total);
     _participantJoinedController.add(participant);
-    _flushParticipantBatch();
   }
 
-  /// Queues user left event with immediate in-memory reactivity.
+  /// Applies a leave in memory at once.
   void _queueUserLeft(String userId) {
-    _pendingJoins.removeWhere((p) => p.userId == userId);
-    _pendingLeaves.add(userId);
-
     _roomState.removeParticipant(userId);
     _participantLeftController.add(userId);
-    _flushParticipantBatch();
-  }
-
-  void _flushParticipantBatch() {
-    if (_pendingJoins.isEmpty && _pendingLeaves.isEmpty) return;
-
-    final currentList = List<OmniCastParticipant>.from(activeViewersList.value);
-
-    // Apply leaves
-    if (_pendingLeaves.isNotEmpty) {
-      currentList.removeWhere((p) => _pendingLeaves.contains(p.userId));
-      _pendingLeaves.clear();
-    }
-
-    // Apply joins (prepend latest)
-    if (_pendingJoins.isNotEmpty) {
-      for (final p in _pendingJoins.reversed) {
-        if (p.role == UserRole.host || p.userId == _roomState.hostUserId) {
-          continue;
-        }
-        currentList.removeWhere((existing) => existing.userId == p.userId);
-        currentList.insert(0, p);
-      }
-      _pendingJoins.clear();
-    }
-
-    // Cap to maximum viewers in UI memory
-    if (currentList.length > maxViewersInMemory) {
-      currentList.removeRange(maxViewersInMemory, currentList.length);
-    }
-
-    activeViewersList.value = List.unmodifiable(currentList);
-    totalViewerCount.value = currentList.length;
   }
 
   /// Creates and starts a new live broadcasting room as Host.
@@ -674,6 +679,8 @@ class RoomManager {
       trustedMetadata: trustedMetadata,
     );
 
+    // A new session never inherits the previous session's renderers and streams.
+    await _webRTCManager.mediaStreamManager.clearRemote();
     _roomState.setSession(
       roomId: roomId,
       userId: userId,
@@ -701,8 +708,6 @@ class RoomManager {
     _roomState.addParticipant(hostParticipant);
     activeViewersList.value = const [];
     totalViewerCount.value = 0;
-
-    _startRoomStateSync();
 
     // 1. Open media hardware & add tracks immediately so local camera preview starts without waiting for network!
     try {
@@ -734,16 +739,22 @@ class RoomManager {
         try {
           await _signalingClient.connect(wsUrl: wsUrl, token: effectiveToken);
         } catch (e) {
-          OmniCastLogger.error(
-            '[RoomManager] WebSocket connection deferred or offline: $e',
-          );
+          OmniCastLogger.error('[RoomManager] WebSocket connection failed: $e');
+          await _abortRefusedSession();
+          rethrow;
         }
       }
     }
 
-    final offer = await _webRTCManager.createAndSetLocalOffer();
+    final RTCSessionDescription offer;
+    try {
+      offer = await _webRTCManager.createAndSetLocalOffer();
+    } catch (e) {
+      await _abortRefusedSession();
+      rethrow;
+    }
 
-    _signalingClient.send(
+    await _sendOrAbort(
       SignalingMessage(
         event: SignalingEvents.createRoom,
         roomId: roomId,
@@ -797,6 +808,7 @@ class RoomManager {
       }
     }
 
+    await _webRTCManager.mediaStreamManager.clearRemote();
     _roomState.setSession(
       roomId: roomId,
       userId: userId,
@@ -818,17 +830,15 @@ class RoomManager {
       metadata: metadata ?? const {},
     );
     _roomState.addParticipant(joinParticipant);
-    final currentList = List<OmniCastParticipant>.from(activeViewersList.value);
-    if (!currentList.any((p) => p.userId == userId)) {
-      currentList.insert(0, joinParticipant);
-      activeViewersList.value = currentList;
-      totalViewerCount.value = currentList.length;
+
+    final RTCSessionDescription offer;
+    try {
+      await _webRTCManager.setupViewerTransceivers();
+      offer = await _webRTCManager.createAndSetLocalOffer();
+    } catch (e) {
+      await _abortRefusedSession();
+      rethrow;
     }
-
-    _startRoomStateSync();
-
-    await _webRTCManager.setupViewerTransceivers();
-    final offer = await _webRTCManager.createAndSetLocalOffer();
 
     final dName =
         metadata?['displayName'] as String? ??
@@ -838,7 +848,7 @@ class RoomManager {
     final aUrl =
         metadata?['avatarUrl'] as String? ?? metadata?['avatar'] as String?;
 
-    _signalingClient.send(
+    await _sendOrAbort(
       SignalingMessage(
         event: SignalingEvents.joinRoom,
         roomId: roomId,
@@ -858,120 +868,158 @@ class RoomManager {
         },
       ),
     );
+  }
 
-    // Also broadcast explicit user_joined notification to room peers
+  /// How often the REST snapshot is re-fetched while the socket is down (the only source of truth then).
+  static const Duration roomSyncFallbackInterval = Duration(seconds: 4);
+
+  /// Room changes (joins, leaves, seats, chat, gifts) are pushed over the socket as they happen, so while the socket
+  /// is up nothing is polled. State is re-synchronized only when events may have been missed: once after the socket
+  /// was re-established (resumed or not), and over REST at [roomSyncFallbackInterval] while it stays down.
+  void _bindConnectionSync() {
+    _connectionSubscription = _signalingClient.onConnectionStateChanged.listen((state) {
+      if (!_roomState.isInRoom) return;
+      if (state == ClientConnectionState.connected) {
+        _stopFallbackSync();
+      } else {
+        _startFallbackSync();
+      }
+    });
+    _reconnectedSubscription = _signalingClient.onReconnected.listen((_) {
+      _stopFallbackSync();
+      if (_roomState.isInRoom) unawaited(syncRoomState());
+    });
+  }
+
+  void _startFallbackSync() {
+    if (_roomSyncTimer != null) return;
+    _scheduleFallbackSync();
+  }
+
+  void _stopFallbackSync() {
+    _roomSyncTimer?.cancel();
+    _roomSyncTimer = null;
+  }
+
+  void _scheduleFallbackSync() {
+    late final Timer timer;
+    timer = Timer(roomSyncFallbackInterval, () async {
+      if (!identical(_roomSyncTimer, timer)) return; // stopped meanwhile
+      if (_roomState.isInRoom && !isAppInBackground()) {
+        await syncRoomState();
+      }
+      if (!identical(_roomSyncTimer, timer) || !_roomState.isInRoom) return;
+      _scheduleFallbackSync();
+    });
+    _roomSyncTimer = timer;
+  }
+
+  /// Fetches the current room snapshot once and applies it through the same path as a pushed `room_info_sync`. Over
+  /// the socket when it is up (the answer arrives as `room_info_sync`), over REST when it is not.
+  Future<void> syncRoomState() async {
+    final rId = _roomState.roomId;
+    if (rId == null || rId.isEmpty) return;
+    if (_signalingClient.isConnected) {
+      _signalingClient.send(
+        SignalingMessage(
+          event: 'get_room_info',
+          roomId: rId,
+          userId: _roomState.userId ?? '',
+          payload: {'roomId': rId, 'room_id': rId},
+        ),
+      );
+      return;
+    }
+    try {
+      final roomData = await _api.getRoom(rId);
+      if (roomData != null && _roomState.roomId == rId) _handleRoomInfoSync(roomData);
+    } catch (e) {
+      OmniCastLogger.warn('[RoomManager] REST room snapshot failed: $e');
+    }
+  }
+
+  /// Manually requests an ICE Restart for network handoff or recovery on the EXISTING session: the server restarts ICE
+  /// on its side of the same PeerConnection and sends the offer, which the SDK answers like any server offer. (The
+  /// SDK never sends `join_room` / `create_room` for this: a second join would create a second session.)
+  Future<void> requestICERestart() async {
+    if (!_roomState.isInRoom) return;
     _signalingClient.send(
       SignalingMessage(
-        event: 'user_joined',
-        roomId: roomId,
-        userId: userId,
-        payload: {
-          'user_id': userId,
-          'userId': userId,
-          'displayName': dName,
-          'display_name': dName,
-          'name': dName,
-          'avatar': aUrl,
-          'avatar_url': aUrl,
-          'role': 'viewer',
-          'metadata': metadata,
+        event: SignalingEvents.iceRestart,
+        roomId: _roomState.roomId!,
+        userId: _roomState.userId!,
+      ),
+    );
+  }
+
+  /// Re-enters the room after the signaling socket was replaced and the server could not resume the old session (it no
+  /// longer has our PeerConnection), with an ICE-restart offer. Which message re-enters depends on the role: the host
+  /// creates the room again, a co-host re-publishes, a viewer joins.
+  Future<void> reestablishSession() async {
+    if (!_roomState.isInRoom) return;
+    final offer = await _webRTCManager.createIceRestartOffer();
+    _signalingClient.send(
+      _offerMessage(
+        offer,
+        extra: {
+          'token': _signalingClient.token,
+          'reconnect': true,
+          'ice_restart': true,
         },
       ),
     );
   }
 
-  /// How often the room snapshot is re-fetched while the WebSocket is healthy. Room changes (joins, leaves, seats, chat,
-  /// gifts) are pushed over the socket as they happen, so this is only a safety net for a missed event.
-  static const Duration roomSyncInterval = Duration(seconds: 15);
-
-  /// How often it is re-fetched while the socket is down, when the REST snapshot is the only source of truth.
-  static const Duration roomSyncFallbackInterval = Duration(seconds: 4);
-
-  /// Safety-net synchronization of room state, active seats, and viewers from the backend.
+  /// Sends a fresh offer for the current role. Used after the SDK rolled back its own pending offer to answer the
+  /// server's (glare): the server's replay of the rolled-back offer cannot be applied, so a new one is made.
   ///
-  /// This used to fire a WebSocket request plus a REST request every 4 s for every participant, which is thousands of
-  /// requests per minute in a big room and a steady drain on battery and mobile data. It now runs every
-  /// [roomSyncInterval] while the socket is connected ([roomSyncFallbackInterval] otherwise), skips the round-trip while
-  /// the app is in the background, and never overlaps itself: the next run is scheduled after the previous one ends.
-  void _startRoomStateSync() {
-    _roomSyncTimer?.cancel();
-    _roomSyncTimer = null;
-    _scheduleRoomSync(const Duration(milliseconds: 800));
-  }
-
-  void _scheduleRoomSync(Duration delay) {
-    late final Timer timer;
-    timer = Timer(delay, () async {
-      if (!identical(_roomSyncTimer, timer)) return; // stopped or restarted meanwhile
-      final background = isAppInBackground();
-      if (_roomState.isInRoom && !background) {
-        await _syncRoomStateFromApi();
-      }
-      if (!identical(_roomSyncTimer, timer) || !_roomState.isInRoom) return;
-      // Re-check quickly while backgrounded so the state is fresh almost as soon as the app returns.
-      _scheduleRoomSync(
-        background || !_signalingClient.isConnected
-            ? roomSyncFallbackInterval
-            : roomSyncInterval,
+  /// Only a publisher (host or co-host) re-offers, with `publish`: the server renegotiates a publisher's existing
+  /// PeerConnection. A viewer does not: on the engine a `join_room` without `ice_restart` / `reconnect` always builds a
+  /// NEW server PeerConnection (a second session whose answer cannot be applied to ours), and everything a viewer
+  /// receives is negotiated by the server's own offers, which the SDK has just answered.
+  Future<void> resendOwnOffer() async {
+    if (!_roomState.isInRoom) return;
+    if (!_roomState.isHost && !_roomState.isCoHost) {
+      OmniCastLogger.log(
+        '[RoomManager] Glare resolved for a viewer: the server-driven negotiation already covers it, no re-offer.',
       );
-    });
-    _roomSyncTimer = timer;
-  }
-
-  Future<void> _syncRoomStateFromApi() async {
-    final rId = _roomState.roomId;
-    if (rId == null || rId.isEmpty) return;
-
-    try {
-      // 1. Send WebSocket sync request
-      if (_signalingClient.isConnected) {
-        _signalingClient.send(
-          SignalingMessage(
-            event: 'get_room_info',
-            roomId: rId,
-            userId: _roomState.userId ?? '',
-            payload: {'roomId': rId, 'room_id': rId},
-          ),
-        );
-      }
-
-      // 2. Query REST API snapshot
-      final roomData = await _api.getRoom(rId);
-      if (roomData != null) {
-        _handleRoomInfoSync(roomData);
-      }
-    } catch (_) {}
-  }
-
-  /// Manually requests an ICE Restart for network handoff or recovery.
-  Future<void> requestICERestart() async {
-    if (_roomState.isInRoom) {
-      final restartOffer = await _webRTCManager.createIceRestartOffer();
-      final eventName = _roomState.isHost
-          ? SignalingEvents.createRoom
-          : SignalingEvents.joinRoom;
-      _signalingClient.send(
-        SignalingMessage(
-          event: eventName,
-          roomId: _roomState.roomId!,
-          userId: _roomState.userId!,
-          payload: {
-            'token': _signalingClient.token,
-            'sdp': restartOffer.sdp,
-            'type': restartOffer.type,
-            'ice_restart': true,
-            'reconnect': true,
-          },
-        ),
-      );
+      return;
     }
+    final offer = await _webRTCManager.createAndSetLocalOffer();
+    _signalingClient.send(_offerMessage(offer, extra: const {}));
+  }
+
+  SignalingMessage _offerMessage(
+    RTCSessionDescription offer, {
+    required Map<String, dynamic> extra,
+  }) {
+    final String event;
+    final Map<String, dynamic> payload = {
+      'sdp': offer.sdp,
+      'type': offer.type,
+      ...extra,
+    };
+    if (_roomState.isHost) {
+      event = extra.containsKey('reconnect')
+          ? SignalingEvents.createRoom
+          : SignalingEvents.publish;
+    } else if (_roomState.isCoHost) {
+      event = SignalingEvents.publish;
+      payload['role'] = 'cohost';
+      payload.remove('token');
+    } else {
+      event = SignalingEvents.joinRoom;
+    }
+    return SignalingMessage(
+      event: event,
+      roomId: _roomState.roomId!,
+      userId: _roomState.userId!,
+      payload: payload,
+    );
   }
 
   /// Leaves the current room session and resets resources.
   Future<void> leaveRoom() async {
-    _roomSyncTimer?.cancel();
-    _roomSyncTimer = null;
-
     if (_roomState.isInRoom) {
       _signalingClient.send(
         SignalingMessage(
@@ -980,22 +1028,9 @@ class RoomManager {
           userId: _roomState.userId!,
         ),
       );
-      _signalingClient.send(
-        SignalingMessage(
-          event: 'user_left',
-          roomId: _roomState.roomId!,
-          userId: _roomState.userId!,
-          payload: {
-            'user_id': _roomState.userId!,
-            'userId': _roomState.userId!,
-          },
-        ),
-      );
     }
 
-    await _webRTCManager.closePeerConnection();
-    await _webRTCManager.mediaStreamManager.stopLocalMedia();
-    _roomState.reset();
+    await _teardownSession();
   }
 
   /// Host action: Explicitly terminates the live stream and forcefully ejects all viewers.
@@ -1037,9 +1072,11 @@ class RoomManager {
 
   /// Disposes granular notifiers, timers, and subscriptions.
   void dispose() {
-    _batchDebounceTimer?.cancel();
     _signalingSubscription?.cancel();
     _errorSubscription?.cancel();
+    _connectionSubscription?.cancel();
+    _reconnectedSubscription?.cancel();
+    _roomSyncTimer?.cancel();
     _roomState.removeListener(_syncGranularNotifiers);
     _roomClosedByHostController.close();
     _kickedFromRoomController.close();

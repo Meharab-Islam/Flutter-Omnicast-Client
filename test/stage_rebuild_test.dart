@@ -29,7 +29,7 @@ void main() {
       debugPrintRebuildDirtyWidgets = true;
       debugOnRebuildDirtyWidget = (element, builtOnce) {
         if (element.widget.runtimeType.toString().startsWith(
-          '_SelectiveRebuild',
+          'SelectiveRebuild',
         ))
           stageRebuilds++;
       };

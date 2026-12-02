@@ -55,6 +55,26 @@ class StageSeat {
     );
   }
 
+  /// Seats are equal when everything a stage tile shows is equal, so a notifier holding them can skip a change that
+  /// altered nothing visible.
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StageSeat &&
+          seatIndex == other.seatIndex &&
+          userId == other.userId &&
+          isLocked == other.isLocked &&
+          isMuted == other.isMuted &&
+          isCameraOff == other.isCameraOff &&
+          user?.userId == other.user?.userId &&
+          user?.displayName == other.user?.displayName &&
+          user?.avatarUrl == other.user?.avatarUrl &&
+          user?.role == other.user?.role;
+
+  @override
+  int get hashCode => Object.hash(seatIndex, userId, isLocked, isMuted, isCameraOff,
+      user?.userId, user?.displayName, user?.avatarUrl, user?.role);
+
   Map<String, dynamic> toJson() => {
     'seat_index': seatIndex,
     'user_id': userId,
@@ -93,6 +113,18 @@ class CoHostInvite {
     );
   }
 
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CoHostInvite &&
+          inviteId == other.inviteId &&
+          hostId == other.hostId &&
+          targetUserId == other.targetUserId &&
+          seatIndex == other.seatIndex;
+
+  @override
+  int get hashCode => Object.hash(inviteId, hostId, targetUserId, seatIndex);
+
   Map<String, dynamic> toJson() => {
     'invite_id': inviteId,
     'host_id': hostId,
@@ -130,6 +162,20 @@ class SeatRequest {
           : DateTime.now(),
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SeatRequest &&
+          requesterId == other.requesterId &&
+          requesterName == other.requesterName &&
+          requesterAvatar == other.requesterAvatar &&
+          preferredSeatIndex == other.preferredSeatIndex &&
+          requestedAt == other.requestedAt;
+
+  @override
+  int get hashCode => Object.hash(
+      requesterId, requesterName, requesterAvatar, preferredSeatIndex, requestedAt);
 
   Map<String, dynamic> toJson() => {
     'requester_id': requesterId,

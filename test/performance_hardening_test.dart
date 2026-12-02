@@ -138,19 +138,24 @@ void main() {
       await server.stop();
     });
 
-    test('a burst of requests becomes one immediate PLI plus one trailing PLI', () async {
-      for (var i = 0; i < 20; i++) {
-        controller.requestKeyframe(targetUserId: 'cohost_$i');
+    test('requests are queued per publisher, one per interval, and a repeat merges', () async {
+      for (final id in ['cohost_a', 'cohost_b', 'cohost_b', 'cohost_c']) {
+        controller.requestKeyframe(targetUserId: id);
       }
       await _until(() => server.events('request_keyframe').isNotEmpty);
-      // Everything after the first is merged: nothing more arrives inside the throttle window.
-      await Future<void>.delayed(const Duration(milliseconds: 700));
+      // The server accepts one request per second per client: nothing else arrives inside the window.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
       expect(server.events('request_keyframe'), hasLength(1));
 
-      // ...and the merged requests are not lost: exactly one follows when the window ends.
-      await _until(() => server.events('request_keyframe').length == 2);
+      await _until(() => server.events('request_keyframe').length == 3,
+          timeout: const Duration(seconds: 6));
       await Future<void>.delayed(MediaController.minKeyframeInterval + const Duration(milliseconds: 300));
-      expect(server.events('request_keyframe'), hasLength(2));
+      final targets = server
+          .events('request_keyframe')
+          .map((m) => m['payload']['target_user'])
+          .toList();
+      // Every publisher got exactly one request, in order; the repeated cohost_b merged.
+      expect(targets, ['cohost_a', 'cohost_b', 'cohost_c']);
     });
   });
 
@@ -198,7 +203,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 500));
       final sent = server.events('set_viewport');
       expect(sent, hasLength(1));
-      final visible = (sent.single['payload']['visible_speakers'] as List).cast<String>();
+      final visible = (sent.single['payload']['visible_cohosts'] as List).cast<String>();
       expect(visible.toSet(), {'cohost_0', 'cohost_1', 'cohost_2', 'cohost_3'});
 
       // Repeating the same picture sends nothing.
@@ -214,7 +219,7 @@ void main() {
       controller.setRemoteTrackVisibility('cohost_2', false);
       await _until(() => server.events('set_viewport').isNotEmpty);
       final visible =
-          (server.events('set_viewport').single['payload']['visible_speakers'] as List).cast<String>();
+          (server.events('set_viewport').single['payload']['visible_cohosts'] as List).cast<String>();
       expect(visible, ['host']);
     });
   });

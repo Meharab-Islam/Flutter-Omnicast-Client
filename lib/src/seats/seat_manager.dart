@@ -97,10 +97,18 @@ class SeatManager {
     _roomState.addListener(_syncSeatNotifiers);
   }
 
+  /// Copies the room state into the seat notifiers. RoomState notifies for every chat message, gift and viewer, so a
+  /// notifier is assigned only when its list differs in content: listeners (the stage) do not rebuild for traffic that
+  /// did not touch the seats.
   void _syncSeatNotifiers() {
-    activeCoHostsList.value = _roomState.activeSeats;
-    pendingSeatRequestsNotifier.value = _roomState.pendingSeatRequests;
-    pendingInvitesNotifier.value = _roomState.pendingInvites;
+    _assignIfChanged(activeCoHostsList, _roomState.activeSeats);
+    _assignIfChanged(pendingSeatRequestsNotifier, _roomState.pendingSeatRequests);
+    _assignIfChanged(pendingInvitesNotifier, _roomState.pendingInvites);
+  }
+
+  static void _assignIfChanged<T>(ValueNotifier<List<T>> notifier, List<T> next) {
+    if (listEquals(notifier.value, next)) return;
+    notifier.value = next;
   }
 
   void _bindSignalingListeners() {
@@ -320,7 +328,9 @@ class SeatManager {
       throw StateError('Cannot upgrade to co-host when not in a room');
     }
 
-    if (_isUpgradingToCoHost || (_roomState.isCoHost && _webRTCManager.mediaStreamManager.localStream != null)) {
+    if (_isUpgradingToCoHost ||
+        (_roomState.isCoHost &&
+            _webRTCManager.mediaStreamManager.localStream != null)) {
       OmniCastLogger.log(
         '[SeatManager] Already actively publishing as co-host, skipping redundant upgrade',
       );
@@ -334,6 +344,7 @@ class SeatManager {
         audio: audio,
         // A co-host stream goes to every viewer: keep it smaller than the host's (GlobalMediaConfig.coHostResolution).
         parameters: _mediaConfig.coHostResolution,
+        enableSimulcast: _mediaConfig.coHostSimulcast,
       );
 
       _roomState.updateRole(UserRole.coHost);
@@ -346,11 +357,7 @@ class SeatManager {
           event: SignalingEvents.publish,
           roomId: _roomState.roomId!,
           userId: _roomState.userId!,
-          payload: {
-            'sdp': offer.sdp,
-            'type': offer.type,
-            'role': 'cohost',
-          },
+          payload: {'sdp': offer.sdp, 'type': offer.type, 'role': 'cohost'},
         ),
       );
     } finally {
@@ -362,7 +369,9 @@ class SeatManager {
   Future<void> leaveSeat() async {
     if (!_roomState.isInRoom) return;
 
-    if (_signalingClient.isConnected && _roomState.roomId != null && _roomState.userId != null) {
+    if (_signalingClient.isConnected &&
+        _roomState.roomId != null &&
+        _roomState.userId != null) {
       _signalingClient.send(
         SignalingMessage(
           event: SignalingEvents.seatLeave,
@@ -376,7 +385,9 @@ class SeatManager {
     _roomState.updateRole(UserRole.viewer);
     await _webRTCManager.setupViewerTransceivers();
     final offer = await _webRTCManager.createAndSetLocalOffer();
-    if (_signalingClient.isConnected && _roomState.roomId != null && _roomState.userId != null) {
+    if (_signalingClient.isConnected &&
+        _roomState.roomId != null &&
+        _roomState.userId != null) {
       _signalingClient.send(
         SignalingMessage(
           event: SignalingEvents.joinRoom,

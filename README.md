@@ -318,7 +318,22 @@ You do not have to write any reconnect code.
   room: no `join` again, no flicker of "participant left". Listen to `client.onSessionResumed` if you want to show
   a "back online" hint, and to `client.state.connectionState` (a `ChangeNotifier`) for the offline state.
 - **Fallback.** If the server could not resume (parked too long, server restarted, room already ended) the SDK
-  rejoins the room automatically, exactly as before.
+  re-enters the room automatically with the message that fits your role: the host sends `create_room`, a co-host
+  `publish`, a viewer `join_room`. An ICE restart on a live session sends `ice_restart` (no offer, no second join);
+  the server answers with an offer and the SDK answers that.
+- **Dead connections are detected.** A socket that goes silent (Wi-Fi to cellular handoff, a NAT that dropped the
+  mapping) used to stay "connected" forever. Every inbound frame counts as proof of life; after twice the heartbeat
+  interval of silence (or the server's `ping_timeout_ms`, if longer) the socket is closed and the reconnect/resume
+  path above starts. On native platforms WebSocket ping frames are sent too. Call `client.notifyNetworkChanged()`
+  from your connectivity listener (for example `connectivity_plus`) to replace the socket at once.
+- **Offer collisions (glare).** If the server's offer arrives while ours is waiting for its answer, the SDK rolls its
+  offer back, answers the server's at once, and then a host or co-host sends a fresh `publish` offer (no more waiting
+  and failing). A viewer sends none: its media is negotiated by the server's offers, and a `join_room` would open a
+  second session on the server. ICE candidates are applied in order with the SDP, and candidates of a description
+  that has not arrived yet are held.
+- **Start failures are errors.** `createRoom` / `joinRoom` throw an `OmniCastException` (and reset the room state)
+  when the socket cannot connect, the offer cannot be created (`OmniCastErrorCode.negotiationFailed`) or the
+  message cannot be sent. `WebRTCManager.waitForFirstAnswer()` completes when the first answer was applied.
 - **Server full.** A node at its connection/memory limit answers new connections with `503 node_full`. The SDK reports
   `OmniCastErrorCode.nodeFull` (`isRetryable`, with `retryAfter`), and automatic reconnects wait at least that long.
   Behind a load balancer a retry lands on another node.
@@ -719,13 +734,13 @@ What the SDK already does for you, with no code on your side:
 
 | Area | Behaviour |
 |---|---|
-| Background | Remote video is switched off (audio keeps playing), speaking-indicator polling stops, publisher camera pauses. All restored on resume, with one keyframe request. |
-| Polling | Room snapshot sync runs every 15 s while the socket is up (4 s only while it is down), is skipped in the background and never overlaps. The lobby refresh (`startWatchingRooms`) also skips the background and never stacks requests. |
-| Keyframes | `requestKeyframe` is rate limited to one per 1.5 s (merged, not dropped). Each request makes the host encode a keyframe for the whole room. |
-| Viewport | `OmniCastNativeViewportTracker` now sends one debounced `set_viewport`, not one message per tile per scroll tick. |
+| Background | Remote video is switched off locally and the server is told to stop forwarding co-host video (`set_viewport` with no co-host); audio keeps playing, speaking-indicator polling stops, the publisher camera pauses. On resume the viewport is restored and each shown publisher gets one targeted keyframe request (never a room-wide one). |
+| Polling | None while the socket is up: room changes are pushed. The snapshot is re-fetched once after the socket was re-established (resumed or not), and over REST every 4 s only while the socket is down (skipped in the background). The lobby refresh (`startWatchingRooms`) also skips the background and never stacks requests. |
+| Keyframes | `requestKeyframe(targetUserId:)` asks for ONE publisher's keyframe. Requests are queued per publisher and sent one per 1.1 s (the server accepts one per second per client); a repeat for a publisher already waiting merges. |
+| Viewport | The built-in stage widgets report the tiles they lay out; the SDK sends one debounced `set_viewport{visible_cohosts}` (see "Subscription control" below). `OmniCastNativeViewportTracker` feeds the same set. |
 | Speaking indicator | Polls `getStats` every 300 ms (was 200), never two at once, and only rebuilds the UI when a rounded level changes. |
 | Bitrate | The publisher respects `VideoParameters.maxBitrate` and `frameRate` (for example `presetQVGA240p` really caps at 200 kbps). Screen share defaults to 15 fps. |
-| Reconnect | Backoff 1, 2, 3, 5, 8, 12, then 15 s (with jitter); ICE restarts run one at a time. |
+| Reconnect | Backoff 1, 2, 3, 5, 8, 12, then 15 s (with jitter); a silent socket is replaced after 2x the heartbeat; ICE restarts run one at a time. |
 | Logging | Silent in release. Forward errors to your crash reporter with `OmniCastLogger.onLog`. |
 
 Options worth setting:
@@ -733,6 +748,11 @@ Options worth setting:
 ```dart
 // Publishers running hot? H264 uses the hardware encoder (VP8 is software). Test on your target devices.
 OmniCastClient.init(..., mediaConfig: const GlobalMediaConfig(preferredVideoCodec: 'H264'));
+
+// Stages with several co-hosts: each guest publishes two layers (q half size, h full co-host size) and every viewer's
+// tile asks the SFU for the layer that fits it. Off by default; it adds a send-only m-line when a viewer goes on stage,
+// so test it on your devices first. The engine side is on automatically (see engine docs: STREAM_ALLOCATOR is separate).
+OmniCastClient.init(..., mediaConfig: const GlobalMediaConfig(coHostSimulcast: true, enableAdaptiveStreaming: true));
 
 // Low-data / low-heat publishing
 await client.media.setVideoParameters(VideoParameters.presetQVGA240p);
@@ -744,6 +764,47 @@ OmniCastLogger.onLog = (level, message) => myCrashReporter.log('[$level] $messag
 Note: when a co-host tile scrolls off screen (`OmniCastNativeViewportTracker`), the server stops sending that
 co-host's **video** to this viewer and resumes it on a fresh keyframe when the tile returns. Audio, the host's video and
 viewers that never report a viewport are unchanged. Needs a server with viewport gating (`docs/SESSION_HANDOFF.md`).
+
+### Subscription control (which co-host video this phone receives)
+
+The server forwards co-host video only for the users a client names, at most `MAX_SUBSCRIBED_VIDEO` (default 9) of them.
+The name list is `set_viewport{visible_cohosts: [...]}`, and the SDK builds it from the tiles that are on screen:
+
+* `OmniCastDynamicStage`, `OmniCastStageGrid` (default seat tiles), `OmniCastVideoCanvas` (co-host stage) and
+  `OmniCastVideoView` (with a `mediaController`) report every remote tile they lay out, on the first frame and on every
+  change, and release it when the tile unmounts. A stage with 10 seats and 3 visible co-host tiles sends exactly 3 ids.
+* **Custom stages must report their tiles too.** Wrap each remote video tile in `OmniCastTileReporter(mediaController:
+  client.media, userId: ..., child: ...)`, or call `client.media.registerTile(userId, owner, width: w)` /
+  `unregisterTile(userId, owner)` yourself. Until a tile has been reported, the SDK sends nothing and the server picks
+  its default set.
+* The set is re-sent after the join, after every renegotiation and after a reconnect. An empty set is sent too: the wire
+  has no "nothing", so the host's id stands in (it names no co-host).
+* A tile of 360 logical px or less asks for the low simulcast layer (`request_layer{layer:'q', target_user}`); a bigger
+  one hands the choice back (`auto`). The server's confirmation (`layer_switched`) is in
+  `client.media.appliedLayersNotifier`.
+* `slot_map` (slot-mode subscriptions) is not handled yet: the engine does not send it.
+
+### Remote video is matched by exact user id
+
+`getRenderer(userId)` and `getRemoteStream(userId)` return the video of exactly that user, or `null` while it has not
+arrived (show your avatar). They never fall back to a similar-looking id (`user_1` is not `user_10`), to the host or to
+the first stream. The engine's `streams` map (`new_cohost`, `room_info_sync`) tells which stream carries whose media; ids
+with characters the engine rewrites in stream ids (`mina@x.com` travels as `mina_x_com`) resolve through it, or through the
+sanitized form. Every remote renderer is released when you leave, close, are kicked or a join is refused, and a single
+user's renderer when they leave the stage.
+
+### Viewer count and presence
+
+The audience size is one number, `total_viewers ?? count ?? viewers_count`, from `presence_update`, `room_info_sync` or
+the legacy `viewer_update`. It is never the length of `client.activeViewersList`, which is capped at 200 profiles.
+`presence_update{joined, left, total_viewers}` updates the list and the count in one place. Identity and role of a
+`user_joined` (host and co-hosts) come from the envelope the server stamped, never from the payload, and the SDK sends no
+`user_joined` / `user_left` of its own.
+
+Rebuilds: `RoomState.chatHistoryNotifier`, `recentGiftsNotifier` and `viewersCountNotifier` change only with their own
+data, and the seat notifiers only when the seats really changed, so a chat message, gift or viewer join does not rebuild
+the stage. `OmniCastStageBuilder` rebuilds on seat changes only; a custom builder that shows mute or camera state should
+listen to `client.state` itself.
 
 ---
 

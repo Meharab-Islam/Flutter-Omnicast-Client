@@ -2,12 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../core/omnicast_client.dart';
 import '../models/seat_models.dart';
+import 'omnicast_tile_reporter.dart';
+import 'selective_rebuild.dart';
 export 'omnicast_dynamic_stage.dart';
 
 /// Highly customizable builder widget providing real-time multi-guest stage data.
 ///
 /// Developers can construct ANY custom stage design (9-seat grid, circular stage,
 /// bottom row, floating avatar bubbles, custom overlays) using this builder.
+///
+/// It rebuilds only when the seats change (not for chat, gifts or viewers). Wrap each remote tile of a custom design in
+/// [OmniCastTileReporter] so the server sends that co-host's video.
 class OmniCastStageBuilder extends StatelessWidget {
   final OmniCastClient client;
   final Widget Function(
@@ -25,13 +30,9 @@ class OmniCastStageBuilder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([
-        client.seats.activeSeatsNotifier,
-        client.state,
-      ]),
-      builder: (context, _) {
-        final seats = client.seats.activeSeatsNotifier.value;
+    return ValueListenableBuilder<List<StageSeat>>(
+      valueListenable: client.seats.activeSeatsNotifier,
+      builder: (context, seats, _) {
         final occupiedCount = seats.where((s) => s.isOccupied).length;
         return builder(context, seats, occupiedCount);
       },
@@ -98,20 +99,38 @@ class OmniCastStageGrid extends StatelessWidget {
 
             final effectiveSeat = seat ?? StageSeat(seatIndex: seatIndex);
 
+            // Keyed by the person on the seat, so a tile keeps its state (and its video) when seats are reordered.
+            final key = ValueKey('seat_${effectiveSeat.userId ?? 'empty_$seatIndex'}');
+
             if (seatBuilder != null) {
-              return seatBuilder!(context, effectiveSeat, seatIndex);
+              return KeyedSubtree(
+                key: key,
+                child: seatBuilder!(context, effectiveSeat, seatIndex),
+              );
             }
 
             if (effectiveSeat.isOccupied) {
               if (occupiedSeatBuilder != null) {
-                return occupiedSeatBuilder!(context, effectiveSeat);
+                return KeyedSubtree(
+                  key: key,
+                  child: occupiedSeatBuilder!(context, effectiveSeat),
+                );
               }
-              return _buildDefaultOccupiedSeat(context, effectiveSeat);
+              return KeyedSubtree(
+                key: key,
+                child: _buildDefaultOccupiedSeat(context, effectiveSeat),
+              );
             } else {
               if (emptySeatBuilder != null) {
-                return emptySeatBuilder!(context, seatIndex);
+                return KeyedSubtree(
+                  key: key,
+                  child: emptySeatBuilder!(context, seatIndex),
+                );
               }
-              return _buildDefaultEmptySeat(context, seatIndex);
+              return KeyedSubtree(
+                key: key,
+                child: _buildDefaultEmptySeat(context, seatIndex),
+              );
             }
           },
         );
@@ -119,22 +138,41 @@ class OmniCastStageGrid extends StatelessWidget {
     );
   }
 
+  /// The default occupied tile. It reads mute / camera state and the renderer, so it listens to the room state and the
+  /// stream manager itself, but rebuilds only when what it shows changed: chat and gifts never touch it.
   Widget _buildDefaultOccupiedSeat(BuildContext context, StageSeat seat) {
     final uId = seat.userId ?? '';
-    final displayName = seat.user?.displayName ?? uId;
-    final isMuted = client.seats.isUserMuted(uId) || seat.isMuted;
-    final isCameraOff = client.seats.isUserCameraOff(uId) || seat.isCameraOff;
     final isSelf = uId == client.state.userId;
-    final renderer = isSelf
-        ? client.media.localRenderer
-        : client.media.getRenderer(uId);
-    final effectiveRenderer =
-        renderer ??
-        (!isSelf &&
-                client.state.isHost &&
-                client.media.remoteRenderers.isNotEmpty
-            ? client.media.remoteRenderers.values.first
-            : null);
+    final tile = SelectiveRebuild<_SeatTileModel>(
+      listenable: Listenable.merge([client.state, client.streamManager]),
+      select: () => _SeatTileModel(
+        isMuted: client.seats.isUserMuted(uId) || seat.isMuted,
+        isCameraOff: client.seats.isUserCameraOff(uId) || seat.isCameraOff,
+        // Exact match only: a seat whose video has not arrived yet shows the avatar, never another person's video.
+        renderer: isSelf ? client.media.localRenderer : client.media.getRenderer(uId),
+      ),
+      equals: _SeatTileModel.same,
+      builder: (context, model) => _buildOccupiedSeatContent(context, seat, model, isSelf),
+    );
+    if (isSelf || uId.isEmpty) return tile;
+    return OmniCastTileReporter(
+      mediaController: client.media,
+      userId: uId,
+      child: tile,
+    );
+  }
+
+  Widget _buildOccupiedSeatContent(
+    BuildContext context,
+    StageSeat seat,
+    _SeatTileModel model,
+    bool isSelf,
+  ) {
+    final uId = seat.userId ?? '';
+    final displayName = seat.user?.displayName ?? uId;
+    final isMuted = model.isMuted;
+    final isCameraOff = model.isCameraOff;
+    final effectiveRenderer = model.renderer;
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(14),
@@ -421,4 +459,21 @@ class OmniCastStageGrid extends StatelessWidget {
       ),
     );
   }
+}
+
+/// What an occupied stage tile shows besides the seat itself.
+class _SeatTileModel {
+  final bool isMuted;
+  final bool isCameraOff;
+  final RTCVideoRenderer? renderer;
+  const _SeatTileModel({
+    required this.isMuted,
+    required this.isCameraOff,
+    required this.renderer,
+  });
+
+  static bool same(_SeatTileModel a, _SeatTileModel b) =>
+      a.isMuted == b.isMuted &&
+      a.isCameraOff == b.isCameraOff &&
+      identical(a.renderer, b.renderer);
 }

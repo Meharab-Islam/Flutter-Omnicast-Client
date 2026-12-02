@@ -10,6 +10,18 @@ import 'package:omnicast_client/omnicast_client.dart';
 String _event(String event, Map<String, dynamic> payload, {String userId = 'srv'}) =>
     jsonEncode({'event': event, 'room_id': 'r1', 'user_id': userId, 'payload': payload});
 
+// The whole frame the server broadcasts for a join: the identity fields sit on the envelope as well as in the payload.
+String _join(String id, {Map<String, dynamic>? meta, String role = 'viewer'}) => jsonEncode({
+  'event': 'user_joined',
+  'room_id': 'r1',
+  'user_id': id,
+  'display_name': 'Rafi',
+  'avatar_url': 'https://cdn/a.png',
+  'role': role,
+  'total_viewers': 5,
+  'payload': _serverJoin(id, meta: meta),
+});
+
 // What the server broadcasts when somebody joins (internal/signaling/room_manager.go).
 Map<String, dynamic> _serverJoin(String id, {Map<String, dynamic>? meta}) => {
   'event': 'user_joined',
@@ -69,7 +81,7 @@ void main() {
     test('a joiner arrives with name, package, coins and entry effect: no API call needed', () async {
       final joined = <OmniCastParticipant>[];
       final sub = client.onParticipantJoined.listen(joined.add);
-      await client.signaling.handleRawMessage(_event('user_joined', _serverJoin('u9'), userId: 'u9'));
+      await client.signaling.handleRawMessage(_join('u9'));
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await sub.cancel();
 
@@ -81,7 +93,7 @@ void main() {
     });
 
     test('a live update changes the participant everywhere and is announced', () async {
-      await client.signaling.handleRawMessage(_event('user_joined', _serverJoin('u9'), userId: 'u9'));
+      await client.signaling.handleRawMessage(_join('u9'));
       await Future<void>.delayed(const Duration(milliseconds: 100));
 
       final updates = <OmniCastParticipant>[];

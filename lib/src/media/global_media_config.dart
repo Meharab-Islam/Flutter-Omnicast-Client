@@ -18,6 +18,16 @@ class GlobalMediaConfig {
   /// Whether multi-layer simulcast ('f', 'h', 'q') is enabled by default for publishers.
   final bool enableSimulcast;
 
+  /// Whether a viewer that goes on stage publishes two simulcast layers (`q` quarter-size and `h` full co-host size).
+  ///
+  /// libwebrtc can only declare send encodings when a transceiver is created, so this adds a NEW send-only video
+  /// m-line instead of reusing the receive-only one the viewer joined with (which keeps carrying the host's video).
+  /// The SFU then lets every viewer choose a layer per co-host tile (`request_layer` with `target_user`, sent by the
+  /// video tiles when adaptive streaming is on) and, with `STREAM_ALLOCATOR=on`, lowers tiles on a weak downlink.
+  /// Costs the co-host roughly 120 kbps extra uplink. Off by default: it changes the negotiation of the stage upgrade,
+  /// so switch it on, test it on devices, then keep it.
+  final bool coHostSimulcast;
+
   /// Whether smart publisher layer muting (Dynacast) is active.
   final bool enableDynacast;
 
@@ -38,6 +48,7 @@ class GlobalMediaConfig {
     this.defaultResolution = VideoParameters.presetSmooth480p,
     this.coHostResolution = VideoParameters.presetVGA360p,
     this.enableSimulcast = false,
+    this.coHostSimulcast = false,
     this.enableDynacast = true,
     this.enableAdaptiveStreaming = true,
     this.autoPauseOnBackground = true,

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import '../core/omnicast_error.dart';
 import '../media/media_stream_manager.dart';
 import '../media/video_parameters.dart';
 import '../utils/omnicast_logger.dart';
@@ -11,6 +13,10 @@ typedef OnRemoteTrackCallback =
     void Function(MediaStreamTrack track, MediaStream stream);
 typedef OnIceRestartNeededCallback = void Function();
 
+/// Called when the manager gave up its own pending offer to answer the server's (see
+/// [WebRTCManager.onOwnOfferRolledBack]); the owner builds and sends a fresh offer.
+typedef OnOwnOfferRolledBackCallback = Future<void> Function();
+
 /// Manages [RTCPeerConnection] initialization, simulcast/SVC transceivers,
 /// VP8/VP9 and Opus DTX SDP munging, ICE candidate queuing, and renegotiation.
 class WebRTCManager {
@@ -19,6 +25,8 @@ class WebRTCManager {
 
   RTCPeerConnection? _peerConnection;
   RTCRtpSender? _videoSender;
+  // The send-only video transceiver of a simulcast co-host (see addLocalMediaTracks); null otherwise.
+  RTCRtpTransceiver? _coHostSendTransceiver;
   RTCRtpSender? _audioSender;
   RTCRtpSender? _screenSender;
   RTCRtpSender? _musicSender;
@@ -37,6 +45,19 @@ class WebRTCManager {
 
   final List<RTCIceCandidate> _queuedRemoteCandidates = [];
   Future<void>? _sdpQueue;
+
+  /// Most candidates held back at once (candidates of a stale or not yet received description).
+  static const int _maxQueuedCandidates = 100;
+
+  /// How long after answering the server's offer (having rolled back ours) the manager waits for the server's answer
+  /// to our replayed offer before it builds a new offer anyway.
+  Duration rollbackReofferGrace = const Duration(seconds: 2);
+
+  bool _ownOfferRolledBack = false;
+  Timer? _reofferTimer;
+
+  /// Completes with the first answer applied to this connection (see [waitForFirstAnswer]).
+  Completer<void> _firstAnswer = Completer<void>();
 
   Future<T> _enqueueSdp<T>(Future<T> Function() fn) {
     final prev = _sdpQueue;
@@ -72,7 +93,17 @@ class WebRTCManager {
   // Callbacks
   OnLocalIceCandidateCallback? onLocalIceCandidate;
   OnRemoteTrackCallback? onRemoteTrack;
+
+  /// A remote track was removed from a stream by a renegotiation (the publisher left or stopped). The stream is the
+  /// one the track belonged to, after removal.
+  OnRemoteTrackCallback? onRemoteTrackRemoved;
   OnIceRestartNeededCallback? onIceRestartNeeded;
+
+  /// Glare: the server's offer arrived while ours was waiting for its answer. The manager rolls ours back, answers the
+  /// server's offer at once, and then calls this so the owner can send a fresh offer (the server's replay of the
+  /// rolled-back one cannot be applied any more). It fires when the stale answer arrives, or after
+  /// [rollbackReofferGrace] if it never does.
+  OnOwnOfferRolledBackCallback? onOwnOfferRolledBack;
 
   WebRTCManager({
     required this.mediaStreamManager,
@@ -105,6 +136,19 @@ class WebRTCManager {
   bool get hasPeerConnection => _peerConnection != null;
   bool get isNegotiating => _isNegotiating;
   bool get simulcastEnabled => _simulcastEnabled;
+
+  /// True between rolling back our own offer (glare) and the moment the owner is asked for a new one.
+  bool get ownOfferRolledBack => _ownOfferRolledBack;
+
+  /// Completes when the first SDP answer of this connection was applied, so a caller that just sent an offer can tell
+  /// "negotiated" from "sent into the void". Completes with a [TimeoutException] after [timeout].
+  Future<void> waitForFirstAnswer({
+    Duration timeout = const Duration(seconds: 15),
+  }) => _firstAnswer.future.timeout(timeout);
+
+  /// Installs a PeerConnection created elsewhere. Tests only.
+  @visibleForTesting
+  void debugSetPeerConnection(RTCPeerConnection pc) => _peerConnection = pc;
   RTCRtpSender? get videoSender => _videoSender;
   RTCRtpSender? get audioSender => _audioSender;
   RTCRtpSender? get screenSender => _screenSender;
@@ -231,7 +275,9 @@ class WebRTCManager {
     if (existing != null) return existing;
     // Several callers can ask at once (audio, video and screen tracks are added independently): they must all get the
     // same connection, not one each, or the extra ones leak with their sockets and threads.
-    return _pcInit ??= _createPeerConnection().whenComplete(() => _pcInit = null);
+    return _pcInit ??= _createPeerConnection().whenComplete(
+      () => _pcInit = null,
+    );
   }
 
   Future<RTCPeerConnection> _createPeerConnection() async {
@@ -302,6 +348,14 @@ class WebRTCManager {
       }
     };
 
+    pc.onRemoveTrack = (MediaStream stream, MediaStreamTrack track) {
+      try {
+        onRemoteTrackRemoved?.call(track, stream);
+      } catch (e) {
+        OmniCastLogger.error('[WebRTCManager] onRemoveTrack handling failed: $e');
+      }
+    };
+
     pc.onTrack = (RTCTrackEvent event) async {
       // Runs as a fire-and-forget callback from the native layer: an exception here would be an unhandled async error.
       try {
@@ -310,8 +364,9 @@ class WebRTCManager {
         );
 
         try {
-          event.track.enabled = !(event.track.kind == 'video' &&
-              mediaStreamManager.isRemoteVideoSuspended);
+          event.track.enabled =
+              !(event.track.kind == 'video' &&
+                  mediaStreamManager.isRemoteVideoSuspended);
         } catch (_) {}
 
         if (event.track.kind == 'audio' && !_speakerphoneRequested) {
@@ -348,6 +403,17 @@ class WebRTCManager {
   /// Reuses existing transceivers during role downgrades to prevent duplicate m-lines.
   Future<void> setupViewerTransceivers() async {
     final pc = await initializePeerConnection();
+
+    // A simulcast co-host that steps down: stop the send-only m-line it published on (the receive-only one stays).
+    final sendTx = _coHostSendTransceiver;
+    _coHostSendTransceiver = null;
+    if (sendTx != null) {
+      try {
+        await sendTx.sender.replaceTrack(null);
+        await sendTx.setDirection(TransceiverDirection.Inactive);
+      } catch (_) {}
+      _videoSender = null;
+    }
 
     final transceivers = await pc.getTransceivers();
     RTCRtpTransceiver? audioTransceiver;
@@ -393,31 +459,52 @@ class WebRTCManager {
   /// The 3 simulcast send encodings the SFU understands: RID `q` (quarter), `h` (half), `f` (full).
   /// Order is low -> high, as expected by libwebrtc.
   static List<RTCRtpEncoding> simulcastEncodings() => [
-        RTCRtpEncoding(
-          rid: 'q',
-          active: true,
-          scaleResolutionDownBy: 4.0,
-          maxBitrate: 150000,
-          minBitrate: 50000,
-          maxFramerate: 15,
-        ),
-        RTCRtpEncoding(
-          rid: 'h',
-          active: true,
-          scaleResolutionDownBy: 2.0,
-          maxBitrate: 500000,
-          minBitrate: 150000,
-          maxFramerate: 24,
-        ),
-        RTCRtpEncoding(
-          rid: 'f',
-          active: true,
-          scaleResolutionDownBy: 1.0,
-          maxBitrate: 1200000,
-          minBitrate: 300000,
-          maxFramerate: 30,
-        ),
-      ];
+    RTCRtpEncoding(
+      rid: 'q',
+      active: true,
+      scaleResolutionDownBy: 4.0,
+      maxBitrate: 150000,
+      minBitrate: 50000,
+      maxFramerate: 15,
+    ),
+    RTCRtpEncoding(
+      rid: 'h',
+      active: true,
+      scaleResolutionDownBy: 2.0,
+      maxBitrate: 500000,
+      minBitrate: 150000,
+      maxFramerate: 24,
+    ),
+    RTCRtpEncoding(
+      rid: 'f',
+      active: true,
+      scaleResolutionDownBy: 1.0,
+      maxBitrate: 1200000,
+      minBitrate: 300000,
+      maxFramerate: 30,
+    ),
+  ];
+
+  /// The 2 send encodings of a co-host: `q` at half size for weak downlinks and `h` at the co-host's full size. The SFU
+  /// forwards `h` to everybody by default (what a single-stream co-host always was) and `q` to viewers that ask for it.
+  static List<RTCRtpEncoding> coHostSimulcastEncodings() => [
+    RTCRtpEncoding(
+      rid: 'q',
+      active: true,
+      scaleResolutionDownBy: 2.0,
+      maxBitrate: 120000,
+      minBitrate: 40000,
+      maxFramerate: 15,
+    ),
+    RTCRtpEncoding(
+      rid: 'h',
+      active: true,
+      scaleResolutionDownBy: 1.0,
+      maxBitrate: 600000,
+      minBitrate: 150000,
+      maxFramerate: 24,
+    ),
+  ];
 
   /// The bitrate ceiling the app chose through [VideoParameters.maxBitrate] (for example a 240p battery-saver preset),
   /// never above [fallback]. Without an explicit choice [fallback] applies.
@@ -434,7 +521,13 @@ class WebRTCManager {
     return chosen < fallback ? chosen : fallback;
   }
 
-  Future<void> addLocalMediaTracks({bool enableSimulcast = false}) async {
+  ///
+  /// [simulcastOnNewTransceiver] (a viewer going on stage): declare the simulcast encodings on a NEW send-only video
+  /// transceiver and leave the receive-only one (the host's video) alone, with [coHostSimulcastEncodings].
+  Future<void> addLocalMediaTracks({
+    bool enableSimulcast = false,
+    bool simulcastOnNewTransceiver = false,
+  }) async {
     final pc = await initializePeerConnection();
     final localStream = mediaStreamManager.localStream;
     if (localStream == null) {
@@ -483,7 +576,8 @@ class WebRTCManager {
     if (videoTracks.isNotEmpty) {
       final videoTrack = videoTracks.first;
       try {
-        if (existingVideoTransceiver != null) {
+        if (existingVideoTransceiver != null &&
+            !(enableSimulcast && simulcastOnNewTransceiver)) {
           await existingVideoTransceiver.setDirection(
             TransceiverDirection.SendRecv,
           );
@@ -496,17 +590,31 @@ class WebRTCManager {
               track: videoTrack,
               kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
               init: RTCRtpTransceiverInit(
-                direction: TransceiverDirection.SendRecv,
+                direction: simulcastOnNewTransceiver
+                    ? TransceiverDirection.SendOnly
+                    : TransceiverDirection.SendRecv,
                 streams: [localStream],
-                sendEncodings: simulcastEncodings(),
+                sendEncodings: simulcastOnNewTransceiver
+                    ? coHostSimulcastEncodings()
+                    : simulcastEncodings(),
               ),
             );
             _videoSender = tx.sender;
+            if (simulcastOnNewTransceiver) _coHostSendTransceiver = tx;
           } catch (simErr) {
             OmniCastLogger.warn(
               '[WebRTCManager] Simulcast transceiver failed, falling back to single stream: $simErr',
             );
-            _videoSender = await pc.addTrack(videoTrack, localStream);
+            if (existingVideoTransceiver != null) {
+              // The stage upgrade must never fail because of simulcast: use the receive-only transceiver as before.
+              await existingVideoTransceiver.setDirection(
+                TransceiverDirection.SendRecv,
+              );
+              await existingVideoTransceiver.sender.replaceTrack(videoTrack);
+              _videoSender = existingVideoTransceiver.sender;
+            } else {
+              _videoSender = await pc.addTrack(videoTrack, localStream);
+            }
           }
         } else {
           _videoSender = await pc.addTrack(videoTrack, localStream);
@@ -529,7 +637,12 @@ class WebRTCManager {
       try {
         final currentTransceivers = await pc.getTransceivers();
         RTCRtpTransceiver? currentVideoTransceiver;
+        if (_coHostSendTransceiver != null) {
+          currentVideoTransceiver =
+              _coHostSendTransceiver; // the one that sends: codec preference applies to it
+        }
         for (final t in currentTransceivers) {
+          if (currentVideoTransceiver != null) break;
           if (t.sender.track?.kind == 'video' ||
               t.sender == _videoSender ||
               t.receiver.track?.kind == 'video') {
@@ -541,19 +654,17 @@ class WebRTCManager {
           final capabilities = await getRtpSenderCapabilities('video');
           if (capabilities.codecs != null && capabilities.codecs!.isNotEmpty) {
             final sortedCodecs =
-                List<RTCRtpCodecCapability>.from(capabilities.codecs!)..sort((
-                  a,
-                  b,
-                ) {
-                  final preferred = preferredVideoCodec.toLowerCase();
-                  final aMime = a.mimeType.toLowerCase();
-                  final bMime = b.mimeType.toLowerCase();
-                  final aPref = aMime.contains(preferred);
-                  final bPref = bMime.contains(preferred);
-                  if (aPref && !bPref) return -1;
-                  if (!aPref && bPref) return 1;
-                  return 0;
-                });
+                List<RTCRtpCodecCapability>.from(capabilities.codecs!)
+                  ..sort((a, b) {
+                    final preferred = preferredVideoCodec.toLowerCase();
+                    final aMime = a.mimeType.toLowerCase();
+                    final bMime = b.mimeType.toLowerCase();
+                    final aPref = aMime.contains(preferred);
+                    final bPref = bMime.contains(preferred);
+                    if (aPref && !bPref) return -1;
+                    if (!aPref && bPref) return 1;
+                    return 0;
+                  });
             await currentVideoTransceiver.setCodecPreferences(sortedCodecs);
           }
         }
@@ -585,7 +696,9 @@ class WebRTCManager {
                 }
               } else {
                 params.encodings![0].maxBitrate = cap;
-                params.encodings![0].minBitrate = cap < 600000 ? cap ~/ 2 : 300000;
+                params.encodings![0].minBitrate = cap < 600000
+                    ? cap ~/ 2
+                    : 300000;
                 params.encodings![0].maxFramerate = _userFrameRateCap(24);
               }
             }
@@ -711,7 +824,9 @@ class WebRTCManager {
       final int maxFramerate;
 
       maxBitrate = _userBitrateCap(seatMaxBitrate);
-      minBitrate = seatMinBitrate < maxBitrate ? seatMinBitrate : maxBitrate ~/ 2;
+      minBitrate = seatMinBitrate < maxBitrate
+          ? seatMinBitrate
+          : maxBitrate ~/ 2;
       maxFramerate = _userFrameRateCap(seatMaxFramerate);
 
       final params = vSender.parameters;
@@ -726,7 +841,9 @@ class WebRTCManager {
             final layerMin = base?.minBitrate ?? minBitrate;
             enc.minBitrate = layerMin < minBitrate ? layerMin : minBitrate;
             final layerFps = base?.maxFramerate ?? maxFramerate;
-            enc.maxFramerate = layerFps < maxFramerate ? layerFps : maxFramerate;
+            enc.maxFramerate = layerFps < maxFramerate
+                ? layerFps
+                : maxFramerate;
           }
         } else {
           params.encodings![0].maxBitrate = maxBitrate;
@@ -812,9 +929,8 @@ class WebRTCManager {
           for (final encoding in parameters.encodings!) {
             // Simulcast: cap only, never lift a low layer (q/h) up to the cap.
             final current = encoding.maxBitrate;
-            encoding.maxBitrate = (_simulcastEnabled &&
-                    current != null &&
-                    current < maxBitrate)
+            encoding.maxBitrate =
+                (_simulcastEnabled && current != null && current < maxBitrate)
                 ? current
                 : maxBitrate;
             if (encoding.minBitrate != null &&
@@ -837,6 +953,16 @@ class WebRTCManager {
     }
   }
 
+  static OmniCastException _negotiationFailed(String what, Object cause) =>
+      cause is OmniCastException
+      ? cause
+      : OmniCastException(
+          OmniCastError(
+            code: OmniCastErrorCode.negotiationFailed,
+            message: 'Could not $what: $cause',
+          ),
+        );
+
   /// Creates an SDP Offer, prioritizes VP8 codec, disables VAD, and sets initial bitrate.
   Future<RTCSessionDescription> createAndSetLocalOffer({
     bool offerToReceiveAudio = true,
@@ -857,6 +983,8 @@ class WebRTCManager {
       final offer = await pc.createOffer(constraints);
       await pc.setLocalDescription(offer);
       return offer;
+    } catch (e) {
+      throw _negotiationFailed('create the offer', e);
     } finally {
       _isNegotiating = false;
     }
@@ -893,6 +1021,8 @@ class WebRTCManager {
           );
           await pc.setLocalDescription(mungedOffer);
           return mungedOffer;
+        } catch (e) {
+          throw _negotiationFailed('create the ICE restart offer', e);
         } finally {
           _isNegotiating = false;
         }
@@ -1037,7 +1167,9 @@ class WebRTCManager {
 
   /// Handles an incoming SDP Answer from the SFU.
   /// Queued through _enqueueSdp to safely serialize with createAndSetLocalOffer and prevent race conditions.
-  Future<void> handleRemoteAnswer(dynamic sdpOrPayload) => _enqueueSdp(() async {
+  Future<void> handleRemoteAnswer(
+    dynamic sdpOrPayload,
+  ) => _enqueueSdp(() async {
     if (_peerConnection == null) {
       OmniCastLogger.warn(
         '[WebRTCManager] Cannot handle remote answer without an active PeerConnection, skipping',
@@ -1063,15 +1195,26 @@ class WebRTCManager {
     }
 
     try {
-      // Wait for signalingState to reach haveLocalOffer (offer may still be setting)
       var signalingState = await _peerConnection!.getSignalingState();
+      if (_ownOfferRolledBack &&
+          signalingState == RTCSignalingState.RTCSignalingStateStable) {
+        // The server answered the offer we rolled back (glare): it belongs to a description that no longer exists, so
+        // it cannot be applied. The owner builds a new offer now.
+        OmniCastLogger.log(
+          '[WebRTCManager] Dropping the answer to our rolled-back offer; re-offering.',
+        );
+        _fireReoffer();
+        return;
+      }
+      // Wait for signalingState to reach haveLocalOffer (offer may still be setting)
       if (signalingState != RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
         // Brief wait for async setLocalDescription to complete (up to 500ms)
         for (var i = 0; i < 10; i++) {
           await Future.delayed(const Duration(milliseconds: 50));
           if (_peerConnection == null) return;
           signalingState = await _peerConnection!.getSignalingState();
-          if (signalingState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+          if (signalingState ==
+              RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
             break;
           }
         }
@@ -1087,6 +1230,7 @@ class WebRTCManager {
       }
 
       await _peerConnection!.setRemoteDescription(description);
+      if (!_firstAnswer.isCompleted) _firstAnswer.complete();
       await _processQueuedCandidates();
       OmniCastLogger.log(
         '[WebRTCManager] Successfully set remote answer -> signalingState is now stable',
@@ -1113,17 +1257,17 @@ class WebRTCManager {
 
     try {
       var state = await pc.getSignalingState();
+      var rolledBack = false;
       if (state == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+        // Glare: our offer is still unanswered while the server sent its own. The server's offer wins: roll ours back
+        // and answer at once (waiting for an answer to ours would deadlock when the server is waiting for ours).
         OmniCastLogger.warn(
-          '[WebRTCManager] Handling incoming offer during haveLocalOffer (glare). Awaiting pending answer to stabilize...',
+          '[WebRTCManager] Offer received during haveLocalOffer (glare): rolling back our offer.',
         );
-        for (var i = 0; i < 40; i++) {
-          await Future.delayed(const Duration(milliseconds: 50));
-          state = await pc.getSignalingState();
-          if (state == RTCSignalingState.RTCSignalingStateStable) {
-            break;
-          }
-        }
+        await pc.setLocalDescription(RTCSessionDescription('', 'rollback'));
+        rolledBack = true;
+        _ownOfferRolledBack = true;
+        state = await pc.getSignalingState();
       }
 
       if (state != RTCSignalingState.RTCSignalingStateStable) {
@@ -1133,7 +1277,9 @@ class WebRTCManager {
         throw StateError('Cannot apply incoming offer in state $state');
       }
 
-      final cleanSdp = rawSdp.endsWith('\r\n') ? rawSdp : '${rawSdp.trim()}\r\n';
+      final cleanSdp = rawSdp.endsWith('\r\n')
+          ? rawSdp
+          : '${rawSdp.trim()}\r\n';
       final remoteDescription = RTCSessionDescription(cleanSdp, 'offer');
       if (remoteDescription.sdp == null || remoteDescription.sdp!.isEmpty) {
         throw StateError('Remote offer SessionDescription SDP is NULL');
@@ -1146,8 +1292,9 @@ class WebRTCManager {
       if (answerSdp.isEmpty || !answerSdp.contains('v=')) {
         throw StateError('Created answer SDP is empty or invalid');
       }
-      final cleanAnswerSdp =
-          answerSdp.endsWith('\r\n') ? answerSdp : '${answerSdp.trim()}\r\n';
+      final cleanAnswerSdp = answerSdp.endsWith('\r\n')
+          ? answerSdp
+          : '${answerSdp.trim()}\r\n';
       final cleanAnswer = RTCSessionDescription(
         cleanAnswerSdp,
         answer.type ?? 'answer',
@@ -1156,15 +1303,41 @@ class WebRTCManager {
         throw StateError('Created answer SessionDescription SDP is NULL');
       }
       await pc.setLocalDescription(cleanAnswer);
+      if (!_firstAnswer.isCompleted) _firstAnswer.complete();
 
+      if (rolledBack) _armReoffer();
       return cleanAnswer;
     } catch (e, stack) {
       OmniCastLogger.error(
         '[WebRTCManager] handleRemoteOfferAndCreateAnswer error: $e\n$stack\nOffered SDP:\n$rawSdp',
       );
+      // Our offer is already rolled back: whatever failed after that, the owner must still get the chance to offer
+      // again, or what that offer carried (a publish, a co-host upgrade) is lost for good.
+      if (_ownOfferRolledBack) _armReoffer();
       rethrow;
     }
   });
+
+  /// After a glare rollback: the server replays our offer once it has our answer to its own. Wait for the answer to that
+  /// replay (it arrives in [handleRemoteAnswer], which then triggers the re-offer), with a timer as the fallback.
+  void _armReoffer() {
+    _reofferTimer?.cancel();
+    _reofferTimer = Timer(rollbackReofferGrace, _fireReoffer);
+  }
+
+  void _fireReoffer() {
+    _reofferTimer?.cancel();
+    _reofferTimer = null;
+    if (!_ownOfferRolledBack || _isDisposed) return;
+    _ownOfferRolledBack = false;
+    final callback = onOwnOfferRolledBack;
+    if (callback == null) return;
+    callback().catchError((Object e) {
+      OmniCastLogger.error(
+        '[WebRTCManager] Re-offer after glare rollback failed: $e',
+      );
+    });
+  }
 
   /// Seamlessly upgrades a Viewer to a Co-Host without tearing down the existing [RTCPeerConnection].
   Future<RTCSessionDescription> upgradeViewerToCoHost({
@@ -1187,7 +1360,10 @@ class WebRTCManager {
     );
 
     // 2. Add local tracks to existing PeerConnection
-    await addLocalMediaTracks(enableSimulcast: enableSimulcast);
+    await addLocalMediaTracks(
+      enableSimulcast: enableSimulcast,
+      simulcastOnNewTransceiver: enableSimulcast,
+    );
 
     // 3. Create clean renegotiation offer without SDP munging corruption
     final offer = await _peerConnection!.createOffer({});
@@ -1195,10 +1371,13 @@ class WebRTCManager {
     if (offerSdp.isEmpty || !offerSdp.contains('v=')) {
       throw StateError('Created co-host offer SDP is empty or invalid');
     }
-    final cleanOfferSdp =
-        offerSdp.endsWith('\r\n') ? offerSdp : '${offerSdp.trim()}\r\n';
-    final nativeOffer =
-        RTCSessionDescription(cleanOfferSdp, offer.type ?? 'offer');
+    final cleanOfferSdp = offerSdp.endsWith('\r\n')
+        ? offerSdp
+        : '${offerSdp.trim()}\r\n';
+    final nativeOffer = RTCSessionDescription(
+      cleanOfferSdp,
+      offer.type ?? 'offer',
+    );
     if (nativeOffer.sdp == null || nativeOffer.sdp!.isEmpty) {
       throw StateError('Co-host offer SessionDescription SDP is NULL');
     }
@@ -1207,13 +1386,23 @@ class WebRTCManager {
     return nativeOffer;
   });
 
-  /// Queues or adds remote ICE candidates safely after remote description is set.
+  /// Adds a remote ICE candidate. Runs through the same queue as every offer and answer, so a candidate can never be
+  /// applied in the middle of a description change; one that belongs to a description not applied yet (its `ufrag`
+  /// does not match the current remote description) is held back and applied once that description arrives.
   Future<void> addRemoteCandidate(dynamic candidate) async {
-    if (candidate == null) return;
-    RTCIceCandidate? iceCandidate;
-    if (candidate is RTCIceCandidate) {
-      iceCandidate = candidate;
-    } else if (candidate is Map) {
+    final iceCandidate = _parseCandidate(candidate);
+    if (iceCandidate == null) return;
+    try {
+      await _enqueueSdp(() => _applyCandidate(iceCandidate));
+    } on StateError {
+      // Disposed while queued: the candidate is of no use any more.
+    }
+  }
+
+  static RTCIceCandidate? _parseCandidate(dynamic candidate) {
+    if (candidate == null) return null;
+    if (candidate is RTCIceCandidate) return candidate;
+    if (candidate is Map) {
       final candStr =
           (candidate['candidate'] ?? candidate['Candidate'])?.toString() ?? '';
       final rawMid =
@@ -1221,51 +1410,89 @@ class WebRTCManager {
               ?.toString();
       final sdpMid =
           (rawMid == null || rawMid.trim().isEmpty || rawMid == 'null')
-              ? null
-              : rawMid.trim();
+          ? null
+          : rawMid.trim();
       final sdpMLineIndex =
           (candidate['sdpMLineIndex'] as num?)?.toInt() ??
           (candidate['sdp_m_line_index'] as num?)?.toInt() ??
           (candidate['SdpMLineIndex'] as num?)?.toInt() ??
           0;
-      if (candStr.isNotEmpty) {
-        iceCandidate = RTCIceCandidate(candStr, sdpMid, sdpMLineIndex);
-      }
-    } else if (candidate is String) {
+      return candStr.isEmpty
+          ? null
+          : RTCIceCandidate(candStr, sdpMid, sdpMLineIndex);
+    }
+    if (candidate is String) {
       try {
         final decoded = jsonDecode(candidate);
-        if (decoded != null) {
-          return await addRemoteCandidate(decoded);
+        if (decoded != null && decoded != candidate) {
+          return _parseCandidate(decoded);
         }
       } catch (_) {}
     }
+    return null;
+  }
 
-    if (iceCandidate == null) return;
+  /// The `ufrag` extension of a candidate line, or null when it has none.
+  static String? candidateUfrag(String? candidate) =>
+      RegExp(r'\sufrag\s+(\S+)').firstMatch(candidate ?? '')?.group(1);
 
-    if (_peerConnection == null) {
-      _queuedRemoteCandidates.add(iceCandidate);
+  /// Every `a=ice-ufrag` of an SDP.
+  static Set<String> sdpUfrags(String? sdp) => RegExp(
+    r'^a=ice-ufrag:(\S+)',
+    multiLine: true,
+  ).allMatches(sdp ?? '').map((m) => m.group(1)!).toSet();
+
+  /// Applies or holds back one candidate. Must run inside the SDP queue.
+  Future<void> _applyCandidate(RTCIceCandidate candidate) async {
+    final pc = _peerConnection;
+    if (pc == null) {
+      _holdCandidate(candidate);
       return;
     }
-
     try {
-      final remoteDesc = await _peerConnection!.getRemoteDescription();
-      if (remoteDesc == null) {
-        _queuedRemoteCandidates.add(iceCandidate);
-      } else {
-        await _peerConnection!.addCandidate(iceCandidate);
+      final remote = await pc.getRemoteDescription();
+      if (remote == null || !_matchesRemote(candidate, remote)) {
+        _holdCandidate(candidate);
+        return;
       }
+      await pc.addCandidate(candidate);
     } catch (e) {
       OmniCastLogger.warn('[WebRTCManager] addCandidate warning: $e');
     }
   }
 
+  static bool _matchesRemote(
+    RTCIceCandidate candidate,
+    RTCSessionDescription remote,
+  ) {
+    final ufrag = candidateUfrag(candidate.candidate);
+    if (ufrag == null) return true;
+    final known = sdpUfrags(remote.sdp);
+    return known.isEmpty || known.contains(ufrag);
+  }
+
+  void _holdCandidate(RTCIceCandidate candidate) {
+    if (_queuedRemoteCandidates.length >= _maxQueuedCandidates) {
+      _queuedRemoteCandidates.removeAt(0);
+    }
+    _queuedRemoteCandidates.add(candidate);
+  }
+
+  /// Applies the held candidates that fit the current remote description; the others stay held for the next one.
   Future<void> _processQueuedCandidates() async {
-    if (_peerConnection == null) return;
-    final candidates = List<RTCIceCandidate>.from(_queuedRemoteCandidates);
+    final pc = _peerConnection;
+    if (pc == null || _queuedRemoteCandidates.isEmpty) return;
+    final remote = await pc.getRemoteDescription();
+    if (remote == null) return;
+    final held = List<RTCIceCandidate>.from(_queuedRemoteCandidates);
     _queuedRemoteCandidates.clear();
-    for (final candidate in candidates) {
+    for (final candidate in held) {
+      if (!_matchesRemote(candidate, remote)) {
+        _queuedRemoteCandidates.add(candidate);
+        continue;
+      }
       try {
-        await _peerConnection!.addCandidate(candidate);
+        await pc.addCandidate(candidate);
       } catch (e) {
         OmniCastLogger.warn(
           '[WebRTCManager] Failed to add queued ICE candidate: $e',
@@ -1295,7 +1522,12 @@ class WebRTCManager {
       _peerConnection = null;
     }
     _queuedRemoteCandidates.clear();
+    _reofferTimer?.cancel();
+    _reofferTimer = null;
+    _ownOfferRolledBack = false;
+    if (_firstAnswer.isCompleted) _firstAnswer = Completer<void>();
     _videoSender = null;
+    _coHostSendTransceiver = null;
     _audioSender = null;
     _speakerphoneRequested = false;
   }

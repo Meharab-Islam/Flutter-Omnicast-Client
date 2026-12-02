@@ -78,6 +78,10 @@ enum OmniCastErrorCode {
   /// Network / WebSocket / HTTP failure.
   connectionFailed,
 
+  /// The local WebRTC negotiation failed: the offer could not be created or applied, or the signaling message that
+  /// carries it could not be sent.
+  negotiationFailed,
+
   /// Anything else; see [OmniCastError.message] and [OmniCastError.serverCode].
   unknown,
 }

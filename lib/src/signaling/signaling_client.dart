@@ -10,6 +10,7 @@ import '../models/room_models.dart';
 import '../models/seat_models.dart';
 import '../models/signaling_message.dart';
 import '../utils/omnicast_logger.dart';
+import 'ws_connect.dart';
 
 /// Top-level function for offloading heavy JSON parsing to a background Dart Isolate.
 SignalingMessage? _parseJsonPayload(String raw) =>
@@ -21,6 +22,22 @@ class SignalingClient {
   WebSocketChannel? _channel;
   StreamSubscription? _channelSubscription;
   Timer? _heartbeatTimer;
+  Timer? _livenessTimer;
+
+  /// Opens the socket; replaced in tests with a fake channel.
+  final WebSocketChannel Function(Uri uri) _channelFactory;
+
+  /// Every inbound message is processed one after the other, in arrival order: a large frame is parsed on a
+  /// background isolate, and without this chain a small message that arrived later (an ICE candidate after a 20 KB
+  /// offer) overtook it and reached the WebRTC layer before the offer it belongs to.
+  Future<void> _inboundTail = Future<void>.value();
+
+  /// Monotonic clock for the liveness check (immune to wall-clock changes).
+  final Stopwatch _clock = Stopwatch()..start();
+  Duration _lastInboundAt = Duration.zero;
+
+  /// How long the server tolerates silence (`ping_timeout_ms` of its `pong`); null until the first pong.
+  Duration? _serverPingTimeout;
 
   bool _isDisposed = false;
   ClientConnectionState _connectionState = ClientConnectionState.disconnected;
@@ -81,7 +98,25 @@ class SignalingClient {
     this.heartbeatInterval = const Duration(seconds: 15),
     this.autoReconnect = true,
     http.Client? probeClient,
-  }) : _probeClient = probeClient;
+    @visibleForTesting WebSocketChannel Function(Uri uri)? channelFactory,
+  }) : _probeClient = probeClient,
+       _channelFactory = channelFactory ?? _defaultChannelFactory(heartbeatInterval);
+
+  static WebSocketChannel Function(Uri) _defaultChannelFactory(
+    Duration heartbeat,
+  ) => (uri) => connectWebSocket(
+    uri,
+    pingInterval: heartbeat > Duration.zero ? heartbeat : null,
+  );
+
+  /// How long the connection may stay completely silent before it is declared dead and re-established: twice the
+  /// heartbeat interval, or the server's own `ping_timeout_ms` when that is longer. Zero when heartbeats are off.
+  Duration get livenessTimeout {
+    if (heartbeatInterval <= Duration.zero) return Duration.zero;
+    final twice = heartbeatInterval * 2;
+    final server = _serverPingTimeout;
+    return server != null && server > twice ? server : twice;
+  }
 
   // Getters
   ClientConnectionState get connectionState => _connectionState;
@@ -233,7 +268,7 @@ class SignalingClient {
 
       await _cleanupActiveConnection();
 
-      final channel = WebSocketChannel.connect(uri);
+      final channel = _channelFactory(uri);
       await channel.ready.timeout(const Duration(seconds: 8));
       _channel = channel;
 
@@ -252,6 +287,7 @@ class SignalingClient {
 
       _updateState(ClientConnectionState.connected);
       _startHeartbeat();
+      _startLivenessWatch();
       OmniCastLogger.log(
         '[SignalingClient] WebSocket successfully connected'
         '${_resumeAttempted ? ' (resuming the previous session)' : ''}.',
@@ -369,9 +405,18 @@ class SignalingClient {
     return null;
   }
 
-  Future<void> _onDataReceived(dynamic rawData) async {
-    if (rawData is! String) return;
+  /// Entry point of every frame from the socket: queues it behind the frames that arrived before it.
+  Future<void> _onDataReceived(dynamic rawData) {
+    _lastInboundAt = _clock.elapsed; // any frame proves the connection is alive, even one that fails to parse
+    if (rawData is! String) return Future<void>.value();
+    final done = _inboundTail.then((_) => _processInbound(rawData));
+    _inboundTail = done.catchError((Object e, StackTrace st) {
+      OmniCastLogger.error('[SignalingClient] Inbound message error: $e');
+    });
+    return _inboundTail;
+  }
 
+  Future<void> _processInbound(String rawData) async {
     SignalingMessage? msg;
     // Performance optimization: offload large JSON payloads (>8KB) to background isolate
     if (rawData.length > 8192) {
@@ -590,7 +635,12 @@ class SignalingClient {
         break;
 
       case SignalingEvents.pong:
-        // Keep-alive acknowledgement
+        // Keep-alive acknowledgement; it also tells how long the server tolerates silence.
+        final pong = msg.payload;
+        final timeoutMs = pong is Map ? pong['ping_timeout_ms'] : null;
+        if (timeoutMs is num && timeoutMs > 0) {
+          _serverPingTimeout = Duration(milliseconds: timeoutMs.toInt());
+        }
         break;
 
       default:
@@ -610,7 +660,7 @@ class SignalingClient {
     }
   }
 
-  void _scheduleReconnect() {
+  void _scheduleReconnect({bool immediate = false}) {
     if (_isDisposed || !autoReconnect || _wsUrl == null) return;
     if (_reconnectTimer != null && _reconnectTimer!.isActive) return;
 
@@ -625,7 +675,9 @@ class SignalingClient {
       milliseconds: (delaySeconds * 1000 * (0.8 + _random.nextDouble() * 0.4))
           .round(),
     );
-    final delay = jittered < _retryAfterFloor ? _retryAfterFloor : jittered;
+    final delay = immediate
+        ? Duration.zero
+        : (jittered < _retryAfterFloor ? _retryAfterFloor : jittered);
     _retryAfterFloor = Duration.zero;
 
     OmniCastLogger.log(
@@ -694,13 +746,56 @@ class SignalingClient {
   }
 
   /// The socket died without us asking for it: reconnect, and offer the server the chance to resume the session.
-  void _connectionLost() {
+  void _connectionLost({bool immediate = false}) {
     _completeResume(
       false,
     ); // a resume that was still pending can no longer happen on this socket
     _resumeOnNextConnect = _resumeToken != null && !_isDisposed;
     _updateState(ClientConnectionState.disconnected);
-    _scheduleReconnect();
+    _scheduleReconnect(immediate: immediate);
+  }
+
+  /// Tells the client that the device's network changed (Wi-Fi to cellular, airplane mode off, VPN switched). The old
+  /// socket is often half-open and would only be noticed after the liveness timeout: it is dropped now and a new one
+  /// is opened at once, offering the server the chance to resume the session. Call it from the app's connectivity
+  /// listener (for example `connectivity_plus`); it does nothing before the first `connect`, or after `disconnect`.
+  void notifyNetworkChanged() {
+    if (_isDisposed || !autoReconnect || _wsUrl == null) return;
+    if (_connectionState == ClientConnectionState.connecting) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    if (isConnected) {
+      OmniCastLogger.log(
+        '[SignalingClient] Network changed: replacing the current socket.',
+      );
+      unawaited(_cleanupActiveConnection());
+      _connectionLost(immediate: true);
+    } else {
+      _scheduleReconnect(immediate: true);
+    }
+  }
+
+  void _startLivenessWatch() {
+    _livenessTimer?.cancel();
+    _livenessTimer = null;
+    _lastInboundAt = _clock.elapsed;
+    final timeout = livenessTimeout;
+    if (timeout <= Duration.zero) return;
+    var check = timeout ~/ 4;
+    if (check < const Duration(milliseconds: 20)) {
+      check = const Duration(milliseconds: 20);
+    }
+    if (check > const Duration(seconds: 2)) check = const Duration(seconds: 2);
+    _livenessTimer = Timer.periodic(check, (_) {
+      if (!isConnected) return;
+      final silent = _clock.elapsed - _lastInboundAt;
+      if (silent < livenessTimeout) return;
+      OmniCastLogger.warn(
+        '[SignalingClient] Nothing received for ${silent.inMilliseconds} ms: the connection is dead, reconnecting.',
+      );
+      unawaited(_cleanupActiveConnection());
+      _connectionLost();
+    });
   }
 
   void _completeResume(bool resumed) {
@@ -768,15 +863,20 @@ class SignalingClient {
   Future<void> _cleanupActiveConnection() async {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
+    _livenessTimer?.cancel();
+    _livenessTimer = null;
 
-    await _channelSubscription?.cancel();
+    // Detach first, close afterwards: closing a dead socket can take a long time and must not block a reconnect.
+    final subscription = _channelSubscription;
+    final channel = _channel;
     _channelSubscription = null;
+    _channel = null;
 
-    if (_channel != null) {
+    await subscription?.cancel();
+    if (channel != null) {
       try {
-        await _channel!.sink.close();
+        await channel.sink.close().timeout(const Duration(seconds: 2));
       } catch (_) {}
-      _channel = null;
     }
   }
 

@@ -1,3 +1,40 @@
+## Unreleased
+
+**Signaling and WebRTC core (audit FL-1, FL-4, FL-5, FL-8, FL-9, FL-15)**
+* Glare no longer deadlocks: a server offer during `have-local-offer` rolls our offer back, is answered at once, and a
+  host or co-host sends a fresh `publish` offer (`WebRTCManager.onOwnOfferRolledBack`; a viewer never re-sends
+  `join_room`, which would build a second server PeerConnection). The fresh offer also follows when applying the
+  server's offer fails after the rollback.
+* ICE restart on an existing session sends `ice_restart` (was `join_room` / `create_room` with an SDP, and the unknown
+  `ice_restart_request`). After a reconnect without resume the host sends `create_room`, a co-host `publish`, a viewer
+  `join_room`.
+* A silent WebSocket is detected (`SignalingClient.livenessTimeout`) and replaced; native sockets send ping frames;
+  `OmniCastClient.notifyNetworkChanged()` replaces the socket on a connectivity change.
+* Inbound signaling messages are processed strictly in arrival order (a large offer can no longer be overtaken by the
+  candidate that follows it).
+* Remote ICE candidates go through the SDP queue; candidates of a not yet applied description (other `ufrag`) are held.
+* `createRoom` / `joinRoom` throw and reset the room state when connect, offer creation or send fails; new
+  `OmniCastErrorCode.negotiationFailed`; `WebRTCManager.waitForFirstAnswer()`.
+
+**Media, widgets and room state (audit FL-2, FL-3, FL-6, FL-7, FL-10 to FL-14)**
+* `request_layer` carries `target_user` (and `rid`) in the payload, as the engine reads it; `layer_switched` is handled
+  (`MediaController.appliedLayersNotifier`).
+* Subscription control: the stage widgets report their tiles (`OmniCastTileReporter`, `MediaController.registerTile`);
+  `set_viewport` now sends `visible_cohosts` (was `visible_speakers`), on the first frame, after join, renegotiation and
+  reconnect, and never skips an empty set. Tiles of 360 px or less request the `q` layer.
+* Remote renderers and streams are matched by exact id (no substring, digit, host or first-renderer fallback) and keyed by
+  the engine's `streams` map. `MediaStreamManager.clearRemote()` runs on leave, close, kick, refused join and before every
+  join/create; `removeRemoteUser` on `cohost_left`, a vacated seat and a removed track.
+* `user_joined` identity and role come from the envelope only; the SDK no longer sends `user_joined` / `user_left`.
+  `SignalingMessage` gained `role`, `displayName`, `avatarUrl`, `totalViewers`.
+* No periodic room polling while the socket is up (was every 15 s, WebSocket plus REST): one sync after a reconnect,
+  REST only while the socket is down. `RoomManager.syncRoomState()`; `roomSyncInterval` is removed.
+* One viewer-count rule (`total_viewers ?? count ?? viewers_count`), one handler, `presence_update` support.
+* `RoomState` gained `chatHistoryNotifier`, `recentGiftsNotifier`, `viewersCountNotifier`; seat notifiers skip no-op
+  updates; `OmniCastStageBuilder` listens to seats only.
+* Background: `set_viewport` pauses co-host video, resume restores it and asks each shown publisher for one keyframe.
+  `requestKeyframe` is a per-publisher queue (one request per 1.1 s) and is never room-wide.
+
 ## 0.3.0
 
 **Profile metadata (name, package, coins, entry effect)**
