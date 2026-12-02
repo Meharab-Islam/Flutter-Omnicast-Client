@@ -7,6 +7,14 @@ class GlobalMediaConfig {
   /// Defaults to [VideoParameters.presetSmooth480p] (640x480 @ 24fps) for stable, glitch-free Android & iOS streaming.
   final VideoParameters defaultResolution;
 
+  /// Capture and encoding parameters used when a viewer goes on stage as a co-host.
+  ///
+  /// Every viewer receives one full video stream per person on stage, so with several people up the viewers' downlink
+  /// (and every phone's decoder) is the first thing to run out. A smaller co-host stream (default 360p, 600 kbps)
+  /// keeps a full stage watchable on a mobile connection; the host keeps [defaultResolution]. Set it to
+  /// [defaultResolution] to give co-hosts the same quality as the host.
+  final VideoParameters coHostResolution;
+
   /// Whether multi-layer simulcast ('f', 'h', 'q') is enabled by default for publishers.
   final bool enableSimulcast;
 
@@ -28,6 +36,7 @@ class GlobalMediaConfig {
 
   const GlobalMediaConfig({
     this.defaultResolution = VideoParameters.presetSmooth480p,
+    this.coHostResolution = VideoParameters.presetVGA360p,
     this.enableSimulcast = false,
     this.enableDynacast = true,
     this.enableAdaptiveStreaming = true,

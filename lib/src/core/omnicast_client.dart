@@ -407,6 +407,7 @@ class OmniCastClient {
       signalingClient: _signalingClient,
       webRTCManager: _webRTCManager,
       roomState: _roomState,
+      mediaConfig: mediaConfig,
     );
 
     _interactionManager = InteractionManager(

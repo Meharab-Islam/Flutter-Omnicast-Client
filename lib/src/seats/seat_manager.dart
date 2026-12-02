@@ -5,6 +5,7 @@ import '../models/seat_models.dart';
 import '../models/signaling_message.dart';
 import '../signaling/signaling_client.dart';
 import '../state/room_state.dart';
+import '../media/global_media_config.dart';
 import '../webrtc/webrtc_manager.dart';
 import '../utils/omnicast_logger.dart';
 
@@ -14,6 +15,7 @@ class SeatManager {
   final SignalingClient _signalingClient;
   final WebRTCManager _webRTCManager;
   final RoomState _roomState;
+  final GlobalMediaConfig _mediaConfig;
 
   // Granular ValueNotifiers for headless UI composition
   final ValueNotifier<List<StageSeat>> activeCoHostsList =
@@ -74,9 +76,11 @@ class SeatManager {
     required SignalingClient signalingClient,
     required WebRTCManager webRTCManager,
     required RoomState roomState,
+    GlobalMediaConfig mediaConfig = const GlobalMediaConfig(),
   }) : _signalingClient = signalingClient,
        _webRTCManager = webRTCManager,
-       _roomState = roomState {
+       _roomState = roomState,
+       _mediaConfig = mediaConfig {
     _bindSignalingListeners();
     _bindStateNotifiers();
   }
@@ -328,9 +332,14 @@ class SeatManager {
       final offer = await _webRTCManager.upgradeViewerToCoHost(
         video: video,
         audio: audio,
+        // A co-host stream goes to every viewer: keep it smaller than the host's (GlobalMediaConfig.coHostResolution).
+        parameters: _mediaConfig.coHostResolution,
       );
 
       _roomState.updateRole(UserRole.coHost);
+      // The stage tile of the local user reads media.localRenderer, which only OmniCastVideoView used to create: a
+      // co-host who just went on stage saw "Camera Off" for their own tile. Create it as soon as the camera is open.
+      await _webRTCManager.mediaStreamManager.initLocalRenderer();
 
       _signalingClient.send(
         SignalingMessage(
